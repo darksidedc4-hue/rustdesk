@@ -1109,7 +1109,7 @@ async fn rkz_agent_once() -> ResultType<()> {
 }
 
 // rkz: our own release line. VERSION stays the upstream one, peers use it to decide what the other side supports.
-pub(crate) const RKZ_RELEASE: &str = "1.9.11";
+pub(crate) const RKZ_RELEASE: &str = "1.9.12";
 
 pub fn check_software_update() {
     // rkz: no "new version" card in the window, the service updates silently.
@@ -2587,6 +2587,19 @@ pub fn load_custom_client() {
             .write()
             .unwrap()
             .insert(k.to_owned(), "Y".to_owned());
+    }
+    // rkz: how a session looks when a computer is opened for the first time. These are defaults,
+    // not fixed values: whoever needs another view changes it inside the session.
+    for (k, v) in [
+        ("view_style", "adaptive"),
+        ("collapse_toolbar", "Y"),
+        ("show_remote_cursor", "Y"),
+        ("disable_audio", "Y"),
+    ] {
+        config::DEFAULT_DISPLAY_SETTINGS
+            .write()
+            .unwrap()
+            .insert(k.to_owned(), v.to_owned());
     }
     // rkz: the remote printer is not used: nobody can print through a session
     config::OVERWRITE_SETTINGS
