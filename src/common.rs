@@ -1076,11 +1076,17 @@ pub fn rkz_agent_start() {
 #[tokio::main(flavor = "current_thread")]
 async fn rkz_agent_once() -> ResultType<()> {
     let have = Config::get_option("rkz-pw-rev");
+    // A session in progress: the panel skips this computer in the update queue and comes back later.
+    #[cfg(windows)]
+    let busy = !crate::updater::has_no_active_conns();
+    #[cfg(not(windows))]
+    let busy = false;
     let body = json!({
         "id": Config::get_id(),
         "uuid": encode64(hbb_common::get_uuid()),
         "rev": have,
         "release": RKZ_RELEASE,
+        "busy": busy,
     })
     .to_string();
     let text = post_request(format!("{}api/agent", RKZ_PANEL_URL), body, "").await?;
@@ -1091,11 +1097,19 @@ async fn rkz_agent_once() -> ResultType<()> {
             Config::set_option("rkz-pw-rev".to_owned(), rev);
         }
     }
+    // The panel hands a new release out computer by computer: "update" arrives when it is this
+    // computer's turn, so a release reaches everyone within minutes and never all at once.
+    #[cfg(windows)]
+    if let Some(ver) = v["update"].as_str() {
+        if !ver.is_empty() && ver != RKZ_RELEASE && !busy {
+            crate::updater::rkz_update_now();
+        }
+    }
     Ok(())
 }
 
 // rkz: our own release line. VERSION stays the upstream one, peers use it to decide what the other side supports.
-pub(crate) const RKZ_RELEASE: &str = "1.9.4";
+pub(crate) const RKZ_RELEASE: &str = "1.9.5";
 
 pub fn check_software_update() {
     // rkz: no "new version" card in the window, the service updates silently.
@@ -2554,6 +2568,39 @@ pub fn rustdesk_interval(i: Interval) -> ThrottledInterval {
 }
 
 pub fn load_custom_client() {
+    // rkz: computers are reached with the permanent password only, the one-time one is not offered.
+    config::OVERWRITE_SETTINGS.write().unwrap().insert(
+        "verification-method".to_owned(),
+        "use-permanent-password".to_owned(),
+    );
+    // rkz: these are always on, the same on every computer. The settings page shows them ticked
+    // and greyed. Without this the direct-connection ones are off with a private server.
+    for k in [
+        "enable-abr",
+        "enable-directx-capture",
+    ] {
+        config::OVERWRITE_SETTINGS
+            .write()
+            .unwrap()
+            .insert(k.to_owned(), "Y".to_owned());
+    }
+    for k in [
+        "enable-confirm-closing-tabs",
+        "enable-open-new-connections-in-tabs",
+        "allow-multi-edge-toolbar-dock",
+        "allow-monitor-switch-main-toolbar",
+        "use-texture-render",
+        "enable-tcp-punch",
+        "enable-udp-punch",
+        "enable-webrtc",
+        "allow-sync-clipboard-between-sessions",
+        "keep-awake-during-outgoing-sessions",
+    ] {
+        config::OVERWRITE_LOCAL_SETTINGS
+            .write()
+            .unwrap()
+            .insert(k.to_owned(), "Y".to_owned());
+    }
     #[cfg(debug_assertions)]
     if let Ok(data) = std::fs::read_to_string("./custom.txt") {
         read_custom_client(data.trim());

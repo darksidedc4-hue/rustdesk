@@ -60,15 +60,62 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     super.build(context);
     final isIncomingOnly = bind.isIncomingOnly();
     return _buildBlock(
-        child: Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
+        child: Column(
       children: [
-        buildLeftPane(context),
-        if (!isIncomingOnly) const VerticalDivider(width: 1),
+        buildRkzHeader(context),
         if (!isIncomingOnly) Expanded(child: buildRightPane(context)),
       ],
     ));
   }
+
+  // rkz: one column. The ID stands on top in large digits, the connection field and the list of
+  // computers follow below. The left pane with the one-time password is gone: computers are
+  // reached with the permanent password only.
+  Widget buildRkzHeader(BuildContext context) {
+    final model = gFFI.serverModel;
+    final dim =
+        Theme.of(context).textTheme.titleLarge?.color?.withOpacity(0.55);
+    return ChangeNotifierProvider.value(
+      value: gFFI.serverModel,
+      child: Container(
+        width: double.infinity,
+        color: Theme.of(context).colorScheme.background,
+        padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+        child: Column(
+          children: [
+            Text('ID этого компьютера',
+                style: TextStyle(fontSize: 13, color: dim)),
+            Tooltip(
+              message: 'Двойной щелчок копирует ID',
+              child: GestureDetector(
+                onDoubleTap: () {
+                  Clipboard.setData(ClipboardData(text: model.serverId.text));
+                  showToast(translate("Copied"));
+                },
+                child: ValueListenableBuilder<TextEditingValue>(
+                  valueListenable: model.serverId,
+                  builder: (_, v, __) => Text(
+                    v.text.isEmpty ? '...' : v.text,
+                    style: const TextStyle(
+                        fontSize: 44,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: 1.5,
+                        height: 1.2),
+                  ),
+                ),
+              ),
+            ),
+            SizedBox(width: 230, child: buildRkzHelp(context)),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 460),
+              child: Obx(() => buildHelpCards(stateGlobal.updateUrl.value)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
 
   Widget _buildBlock({required Widget child}) {
     return buildRemoteBlock(
@@ -443,7 +490,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                   ? 'Не ушло, повторить'
                   : 'Нужна помощь';
       return Padding(
-        padding: const EdgeInsets.fromLTRB(20, 14, 16, 0),
+        padding: const EdgeInsets.only(top: 12),
         child: SizedBox(
           width: double.infinity,
           child: OutlinedButton.icon(

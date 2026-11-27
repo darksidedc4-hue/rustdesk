@@ -97,6 +97,21 @@ pub fn update_controlling_session_count(count: usize) {
     CONTROLLING_SESSION_COUNT.store(count, Ordering::SeqCst);
 }
 
+// rkz: the panel tells this computer when its turn to update has come; the check then runs at once.
+static RKZ_UPDATING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn rkz_update_now() {
+    if RKZ_UPDATING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| {
+        if let Err(e) = check_update(true) {
+            log::error!("rkz update: {}", e);
+        }
+        RKZ_UPDATING.store(false, Ordering::SeqCst);
+    });
+}
+
 #[allow(dead_code)]
 pub fn start_auto_update() {
     let _sender = TX_MSG.lock().unwrap();

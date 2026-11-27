@@ -37,12 +37,14 @@ class PeerTabModel with ChangeNotifier {
     IconFont.addressBook,
     IconFont.deviceGroupFill,
   ];
+  // rkz: one list, the computers the panel put into the address book. No recent, favourites,
+  // discovered or group tabs.
   List<bool> isEnabled = List.from([
-    true,
-    true,
+    false,
+    false,
     false,
     !(bind.isDisableAb() || bind.isDisableAccount()),
-    !(bind.isDisableGroupPanel() || bind.isDisableAccount()),
+    false,
   ]);
   final List<bool> _isVisible = List.filled(maxTabCount, true, growable: false);
   List<bool> get isVisibleEnabled => () {

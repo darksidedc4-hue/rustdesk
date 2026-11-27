@@ -1625,6 +1625,33 @@ fn get_after_install(
     ", create_service=get_create_service(&exe))
 }
 
+// rkz: the name on screen: shortcuts, the Start menu folder and the line in the list of programs.
+// The folder in Program Files and the service keep the internal name, the program depends on them.
+const RKZ_START_MENU: &str =
+    "%ProgramData%\\Microsoft\\Windows\\Start Menu\\Programs\\РКЗ Desk";
+
+// rkz: earlier builds of ours left their own traces: a separate "rkzdesk" program with its service,
+// portable copies in user profiles, launchers on desktops, shortcuts under the old name. The
+// installer removes them so that one program remains. Only names our own builds used are touched.
+const RKZ_OLD_BUILDS_CLEANUP: &str = r#"sc stop rkzdesk >nul 2>&1
+sc delete rkzdesk >nul 2>&1
+taskkill /F /IM rkzdesk.exe >nul 2>&1
+reg delete "HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\rkzdesk" /f >nul 2>&1
+if exist "%ProgramFiles%\rkzdesk" rd /s /q "%ProgramFiles%\rkzdesk"
+if exist "%ProgramData%\Microsoft\Windows\Start Menu\Programs\rkzdesk" rd /s /q "%ProgramData%\Microsoft\Windows\Start Menu\Programs\rkzdesk"
+if exist "%ProgramData%\Microsoft\Windows\Start Menu\Programs\RustDesk" rd /s /q "%ProgramData%\Microsoft\Windows\Start Menu\Programs\RustDesk"
+del /f /q "%PUBLIC%\Desktop\rkzdesk*.lnk" >nul 2>&1
+del /f /q "%PUBLIC%\Desktop\RustDesk.lnk" >nul 2>&1
+del /f /q "%ProgramData%\Microsoft\Windows\Start Menu\Programs\Startup\rkzdesk Tray.lnk" >nul 2>&1
+for /d %%u in ("%SystemDrive%\Users\*") do (
+if exist "%%u\AppData\Local\rkzdesk" rd /s /q "%%u\AppData\Local\rkzdesk"
+del /f /q "%%u\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\rkzdesk*.lnk" >nul 2>&1
+del /f /q "%%u\Desktop\rkzdesk*.lnk" >nul 2>&1
+del /f /q "%%u\Desktop\rkzdesk*.exe" >nul 2>&1
+del /f /q "%%u\Desktop\rustdesk-host=192.168.30.205*.exe" >nul 2>&1
+)
+ver > nul"#;
+
 pub fn install_me(options: &str, path: String, silent: bool, debug: bool) -> ResultType<()> {
     // rkz: an MSI installation is replaced as well: get_uninstall() below returns the MSI removal
     // command for it, and the MSI package spares the process started with --install.
@@ -1691,7 +1718,7 @@ pub fn install_me(options: &str, path: String, silent: bool, debug: bool) -> Res
     let mut shortcuts = Default::default();
     if options.contains("desktopicon") {
         shortcuts = format!(
-            "copy /Y \"{}\\{}.lnk\" \"%PUBLIC%\\Desktop\\\"",
+            "copy /Y \"{}\\{}.lnk\" \"%PUBLIC%\\Desktop\\РКЗ Desk.lnk\"",
             tmp_path,
             crate::get_app_name()
         );
@@ -1700,10 +1727,11 @@ pub fn install_me(options: &str, path: String, silent: bool, debug: bool) -> Res
     if options.contains("startmenu") {
         shortcuts = format!(
             "{shortcuts}
-md \"{start_menu}\"
-copy /Y \"{tmp_path}\\{app_name}.lnk\" \"{start_menu}\\\"
-copy /Y \"{tmp_path}\\Uninstall {app_name}.lnk\" \"{start_menu}\\\"
-     "
+md \"{rkz_menu}\"
+copy /Y \"{tmp_path}\\{app_name}.lnk\" \"{rkz_menu}\\РКЗ Desk.lnk\"
+copy /Y \"{tmp_path}\\Uninstall {app_name}.lnk\" \"{rkz_menu}\\Удалить РКЗ Desk.lnk\"
+     ",
+            rkz_menu = RKZ_START_MENU
         );
         reg_value_start_menu_shortcuts = "1".to_owned();
     }
@@ -1781,13 +1809,14 @@ copy /Y \"{tmp_path}\\{app_name} Tray.lnk\" \"%PROGRAMDATA%\\Microsoft\\Windows\
     // New code should be written in a common function.
     let cmds = format!(
         "
+{rkz_cleanup}
 {uninstall_str}
 chcp 65001
 md \"{path}\"
 {copy_exe}
 reg add {subkey} /f
 reg add {subkey} /f /v DisplayIcon /t REG_SZ /d \"{display_icon}\"
-reg add {subkey} /f /v DisplayName /t REG_SZ /d \"{app_name}\"
+reg add {subkey} /f /v DisplayName /t REG_SZ /d \"РКЗ Desk\"
 reg add {subkey} /f /v DisplayVersion /t REG_SZ /d \"{version}\"
 reg add {subkey} /f /v Version /t REG_SZ /d \"{version}\"
 reg add {subkey} /f /v BuildDate /t REG_SZ /d \"{build_date}\"
@@ -1816,6 +1845,7 @@ copy /Y \"{tmp_path}\\Uninstall {app_name}.lnk\" \"{path}\\\"
         sleep = if debug { "timeout 300" } else { "" },
         dels = if debug { "" } else { &dels },
         copy_exe = copy_exe_cmd(&src_exe, &exe, &path)?,
+        rkz_cleanup = RKZ_OLD_BUILDS_CLEANUP,
         import_config = if was_installed {
             String::new()
         } else {
@@ -1913,9 +1943,12 @@ fn get_uninstall(kill_self: bool, uninstall_printer: bool) -> ResultType<String>
     if exist \"{path}\" rd /s /q \"{path}\"
     if exist \"{start_menu}\" rd /s /q \"{start_menu}\"
     if exist \"%PUBLIC%\\Desktop\\{app_name}.lnk\" del /f /q \"%PUBLIC%\\Desktop\\{app_name}.lnk\"
+    if exist \"%PUBLIC%\\Desktop\\РКЗ Desk.lnk\" del /f /q \"%PUBLIC%\\Desktop\\РКЗ Desk.lnk\"
+    if exist \"{rkz_menu}\" rd /s /q \"{rkz_menu}\"
     if exist \"%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\{app_name} Tray.lnk\" del /f /q \"%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\{app_name} Tray.lnk\"
     ",
         before_uninstall=get_before_uninstall(kill_self)?,
+        rkz_menu = RKZ_START_MENU,
         uninstall_amyuni_idd=get_uninstall_amyuni_idd(),
         app_name = crate::get_app_name(),
     ))
