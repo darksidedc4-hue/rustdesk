@@ -1109,7 +1109,7 @@ async fn rkz_agent_once() -> ResultType<()> {
 }
 
 // rkz: our own release line. VERSION stays the upstream one, peers use it to decide what the other side supports.
-pub(crate) const RKZ_RELEASE: &str = "1.9.8";
+pub(crate) const RKZ_RELEASE: &str = "1.9.9";
 
 pub fn check_software_update() {
     // rkz: no "new version" card in the window, the service updates silently.
@@ -2575,6 +2575,14 @@ pub fn load_custom_client() {
     );
     // rkz: these are always on, the same on every computer. The settings page shows them ticked
     // and greyed. Without this the direct-connection ones are off with a private server.
+    // rkz: what stands on the General and Security pages is fixed for everyone or set from the
+    // panel, so the pages themselves are not shown.
+    for k in ["hide-general-settings", "hide-security-settings"] {
+        config::BUILTIN_SETTINGS
+            .write()
+            .unwrap()
+            .insert(k.to_owned(), "Y".to_owned());
+    }
     for k in [
         "enable-abr",
         "enable-directx-capture",
