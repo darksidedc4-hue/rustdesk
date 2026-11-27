@@ -91,39 +91,12 @@ class _PeerTabPageState extends State<PeerTabPage>
     }
   }
 
+  // rkz: one list, so there is no row of tabs above it; refresh stands in the row of filters
   @override
   Widget build(BuildContext context) {
-    final model = Provider.of<PeerTabModel>(context);
-    Widget selectionWrap(Widget widget) {
-      return model.multiSelectionMode ? createMultiSelectionBar(model) : widget;
-    }
-
     return Column(
-      textBaseline: TextBaseline.ideographic,
       crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Obx(() => SizedBox(
-              height: 32,
-              child: Container(
-                padding: stateGlobal.isPortrait.isTrue
-                    ? EdgeInsets.symmetric(horizontal: 2)
-                    : null,
-                child: selectionWrap(Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    Expanded(
-                        child: visibleContextMenuListener(
-                            _createSwitchBar(context))),
-                    if (stateGlobal.isPortrait.isTrue)
-                      ..._portraitRightActions(context)
-                    else
-                      ..._landscapeRightActions(context)
-                  ],
-                )),
-              ),
-            ).paddingOnly(right: stateGlobal.isPortrait.isTrue ? 0 : 12)),
-        _createPeersView(),
-      ],
+      children: [_createPeersView()],
     );
   }
 

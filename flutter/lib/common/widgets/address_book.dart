@@ -83,6 +83,7 @@ class _AddressBookState extends State<AddressBook> {
   Widget _rkzFilters() {
     final theme = Theme.of(context);
     final text = theme.textTheme.titleLarge?.color;
+    final line = theme.dividerColor.withOpacity(0.6);
     // the accent itself is too pale for small text on a light background
     final accent = theme.brightness == Brightness.dark
         ? theme.colorScheme.primary
@@ -106,14 +107,39 @@ class _AddressBookState extends State<AddressBook> {
           ),
         );
     Widget group(Widget child) => Container(
+          constraints: const BoxConstraints(minHeight: 36),
           padding: const EdgeInsets.all(3),
           decoration: BoxDecoration(
-              border:
-                  Border.all(color: theme.dividerColor.withOpacity(0.6)),
+              border: Border.all(color: line),
               borderRadius: BorderRadius.circular(18)),
           child: child,
         );
-    return Align(
+    // the same width and right margin as the menu column of the rows below, so it stands above it
+    final refresh = SizedBox(
+      width: 40,
+      height: 36,
+      child: Center(
+        child: Obx(() => gFFI.abModel.currentAbLoading.value
+            ? const SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(strokeWidth: 2))
+            : Tooltip(
+                message: translate('Refresh'),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: () => gFFI.abModel.pullAb(
+                      force: ForcePullAb.listAndCurrent, quiet: false),
+                  child: Padding(
+                    padding: const EdgeInsets.all(5),
+                    child: Icon(Icons.refresh_rounded,
+                        size: 18, color: text?.withOpacity(0.8)),
+                  ),
+                ),
+              )),
+      ),
+    ).marginOnly(right: 12);
+    final filters = Align(
       alignment: Alignment.centerLeft,
       child: Obx(() {
         final tags = gFFI.abModel.currentAbTags.toList()..sort();
@@ -129,24 +155,34 @@ class _AddressBookState extends State<AddressBook> {
           runSpacing: 8,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            SizedBox(
+            // own frame instead of the themed field: its height has to match the buttons beside it
+            Container(
               width: 260,
               height: 36,
-              child: TextField(
-                controller: peerSearchTextController,
-                onChanged: (v) => peerSearchText.value = v,
-                maxLines: 1,
-                style: const TextStyle(fontSize: 13),
-                decoration: InputDecoration(
-                  hintText: 'Поиск: имя, ID',
-                  isDense: true,
-                  contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 12, vertical: 10),
-                  prefixIcon: Icon(Icons.search_rounded,
-                      size: 18, color: theme.hintColor),
-                  prefixIconConstraints: const BoxConstraints(minWidth: 36),
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              decoration: BoxDecoration(
+                  border: Border.all(color: line),
+                  borderRadius: BorderRadius.circular(18)),
+              child: Row(children: [
+                Icon(Icons.search_rounded, size: 18, color: theme.hintColor),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: TextField(
+                    controller: peerSearchTextController,
+                    onChanged: (v) => peerSearchText.value = v,
+                    maxLines: 1,
+                    style: const TextStyle(fontSize: 13),
+                    decoration: const InputDecoration(
+                      hintText: 'Поиск: имя, ID',
+                      isCollapsed: true,
+                      border: InputBorder.none,
+                      enabledBorder: InputBorder.none,
+                      focusedBorder: InputBorder.none,
+                      filled: false,
+                    ),
+                  ),
                 ),
-              ),
+              ]),
             ),
             group(Wrap(children: [
               chip('Все', selected.isEmpty, () => pick(null)),
@@ -158,6 +194,10 @@ class _AddressBookState extends State<AddressBook> {
           ],
         );
       }),
+    );
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [Expanded(child: filters), refresh],
     );
   }
 
