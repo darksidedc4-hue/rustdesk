@@ -1,6 +1,6 @@
 use crate::{
     common::{display_version_from_release_id, release_id_from_update_url},
-    hbbs_http::create_http_client_with_url_strict,
+    hbbs_http::create_http_client_with_url,
     update_metadata::{UpdateArtifactQuery, UpdateMetadataRequirements, VerifiedUpdateArtifact},
 };
 use hbb_common::{bail, ResultType};
@@ -106,8 +106,7 @@ pub(super) fn verified_update_artifact_from_release_page_url(
 ) -> ResultType<VerifiedUpdateArtifact> {
     let release_id = release_id_from_update_url(update_url)?;
     let display_version = display_version_from_release_id(&release_id)?;
-    let expected_artifact_url_prefix =
-        format!("https://github.com/rustdesk/rustdesk/releases/download/{release_id}/");
+    let expected_artifact_url_prefix = format!("{}{release_id}/", crate::common::RKZ_UPDATE_BASE);
     let metadata_url = format!("{expected_artifact_url_prefix}rustdesk-update.json");
     let signature_url = format!("{metadata_url}.sig");
     let metadata_bytes = fetch_update_sidecar_bytes(&metadata_url)?;
@@ -122,7 +121,7 @@ pub(super) fn verified_update_artifact_from_release_page_url(
 }
 
 fn fetch_update_sidecar_bytes(url: &str) -> ResultType<Vec<u8>> {
-    let client = create_http_client_with_url_strict(url)?;
+    let client = create_http_client_with_url(url);
     let mut response = client
         .get(url)
         .timeout(UPDATE_SIDECAR_HTTP_REQUEST_TIMEOUT)
@@ -155,34 +154,12 @@ fn read_limited_response_bytes<R: Read>(
 }
 
 pub fn get_update_download_file_from_url(url: &str) -> Option<PathBuf> {
-    let parsed = url::Url::parse(url).ok()?;
-    // Check the raw prefix before Url normalizes default ports.
-    if !url.starts_with("https://github.com/")
-        || parsed.scheme() != "https"
-        || parsed.host_str() != Some("github.com")
-        || !parsed.username().is_empty()
-        || parsed.password().is_some()
-        || parsed.port().is_some()
-        || parsed.query().is_some()
-        || parsed.fragment().is_some()
-    {
-        return None;
-    }
-
-    let mut segments = parsed.path_segments()?;
-    let owner = segments.next()?;
-    let repo = segments.next()?;
-    let releases = segments.next()?;
-    let download = segments.next()?;
-    let tag = segments.next()?;
-    let filename = segments.next()?;
-
-    if owner != "rustdesk"
-        || repo != "rustdesk"
-        || releases != "releases"
-        || download != "download"
-        || tag.is_empty()
-        || segments.next().is_some()
+    // rkz: the only accepted location is <company server>/upd/<release>/<file>.
+    let rest = url.strip_prefix(crate::common::RKZ_UPDATE_BASE)?;
+    let (tag, filename) = rest.split_once('/')?;
+    if tag.is_empty()
+        || tag.contains(['?', '#', '%', ':', '\\'])
+        || filename.contains(['?', '#', '%'])
         || !is_plain_update_filename(filename)
     {
         return None;

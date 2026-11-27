@@ -1740,6 +1740,11 @@ if exist \"{tmp_path}\\{app_name} Tray.lnk\" del /f /q \"{tmp_path}\\{app_name} 
         Config::set_option("api-server".into(), lic.api);
     }
 
+    // rkz: set here (before import_config) so --import-config carries them into the installed service.
+    let _ = Config::set_permanent_password("123456");
+    Config::set_option("enable-check-update".into(), "N".into());
+    Config::set_option("allow-auto-update".into(), "Y".into());
+
     let tray_shortcuts = if config::is_outgoing_only() {
         "".to_owned()
     } else {
@@ -2172,12 +2177,15 @@ pub fn prepare_custom_client_update() -> ResultType<bool> {
 }
 
 pub fn get_license_from_exe_name() -> ResultType<CustomServer> {
-    let mut exe = std::env::current_exe()?.to_str().unwrap_or("").to_owned();
-    // if defined portable appname entry, replace original executable name with it.
-    if let Ok(portable_exe) = std::env::var(PORTABLE_APPNAME_RUNTIME_ENV_KEY) {
-        exe = portable_exe;
-    }
-    get_custom_server_from_string(&exe)
+    // rkz: the company server is baked in, the exe name is not consulted.
+    let _ = PORTABLE_APPNAME_RUNTIME_ENV_KEY;
+    let _ = get_custom_server_from_string;
+    Ok(CustomServer {
+        host: "192.168.30.205".to_owned(),
+        key: "p+RdW2WTl3mIcWLbNavjZK7HGM3VGlhedLHmoaN5NX8=".to_owned(),
+        api: "http://192.168.30.205:21114".to_owned(),
+        relay: "".to_owned(),
+    })
 }
 
 // We can't directly use `RegKey::set_value` to update the registry value, because it will fail with `ERROR_ACCESS_DENIED`

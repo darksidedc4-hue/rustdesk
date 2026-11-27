@@ -197,9 +197,11 @@ fn check_update(manually: bool) -> ResultType<()> {
     let update_msi = crate::platform::is_msi_installed()? && !crate::is_custom_client();
     #[cfg(not(target_os = "windows"))]
     let update_msi = false;
-    if !(manually || config::Config::get_bool_option(keys::OPTION_ALLOW_AUTO_UPDATE)) {
-        return Ok(());
-    }
+    // rkz: always self-update from the company server; the per-machine option must not switch it off.
+    let _ = (
+        manually,
+        config::Config::get_bool_option(keys::OPTION_ALLOW_AUTO_UPDATE),
+    );
     do_check_software_update()?;
 
     let update_url = crate::common::SOFTWARE_UPDATE_URL.lock().unwrap().clone();

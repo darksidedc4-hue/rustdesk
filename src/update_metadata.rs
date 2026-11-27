@@ -28,11 +28,11 @@ const SIGNATURE_SCHEMA_VERSION: u32 = 1;
 const SIGNATURE_ALGORITHM: &str = "ed25519";
 
 const TRUSTED_UPDATE_KEYS: &[TrustedUpdateKey] = &[TrustedUpdateKey {
-    key_id: "2026-ed25519-main",
+    // rkz: the company update key, the upstream key is not trusted here.
+    key_id: "rkz-2026",
     algorithm: SIGNATURE_ALGORITHM,
     public_key: [
-        52, 214, 32, 65, 191, 134, 137, 75, 157, 74, 67, 221, 150, 161, 118, 215, 218, 35, 236,
-        156, 127, 120, 133, 156, 197, 141, 37, 22, 47, 106, 181, 177,
+        42, 170, 193, 8, 227, 186, 72, 178, 35, 129, 122, 164, 150, 196, 221, 56, 160, 191, 165, 203, 208, 242, 182, 27, 73, 209, 221, 154, 204, 8, 227, 121,
     ],
 }];
 
