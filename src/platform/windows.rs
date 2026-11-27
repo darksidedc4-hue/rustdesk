@@ -1735,7 +1735,8 @@ copy /Y \"{tmp_path}\\Uninstall {app_name}.lnk\" \"{rkz_menu}\\Удалить Р
         );
         reg_value_start_menu_shortcuts = "1".to_owned();
     }
-    let install_printer = options.contains("printer") && is_win_10_or_greater();
+    // rkz: the remote printer is not used, the installer never sets it up and removes an old one
+    let install_printer = false;
     if install_printer {
         reg_value_printer = "1".to_owned();
     }

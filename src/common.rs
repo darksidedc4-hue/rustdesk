@@ -1109,7 +1109,7 @@ async fn rkz_agent_once() -> ResultType<()> {
 }
 
 // rkz: our own release line. VERSION stays the upstream one, peers use it to decide what the other side supports.
-pub(crate) const RKZ_RELEASE: &str = "1.9.10";
+pub(crate) const RKZ_RELEASE: &str = "1.9.11";
 
 pub fn check_software_update() {
     // rkz: no "new version" card in the window, the service updates silently.
@@ -2575,18 +2575,24 @@ pub fn load_custom_client() {
     );
     // rkz: these are always on, the same on every computer. The settings page shows them ticked
     // and greyed. Without this the direct-connection ones are off with a private server.
-    // rkz: what stands on the General, Security and Network pages is fixed for everyone or set
+    // rkz: what stands on the General, Security, Network and Printer pages is fixed for everyone or set
     // from the panel, so the pages themselves are not shown.
     for k in [
         "hide-general-settings",
         "hide-security-settings",
         "hide-network-settings",
+        "hide-remote-printer-settings",
     ] {
         config::BUILTIN_SETTINGS
             .write()
             .unwrap()
             .insert(k.to_owned(), "Y".to_owned());
     }
+    // rkz: the remote printer is not used: nobody can print through a session
+    config::OVERWRITE_SETTINGS
+        .write()
+        .unwrap()
+        .insert("enable-remote-printer".to_owned(), "N".to_owned());
     for k in [
         "enable-abr",
         "enable-directx-capture",
