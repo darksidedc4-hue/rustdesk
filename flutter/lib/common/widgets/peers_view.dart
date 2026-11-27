@@ -64,6 +64,69 @@ RxString get peerSort {
 // list for listener
 RxList<RxString> get obslist => [peerSearchText, peerSort].obs;
 
+// rkz: the list is sorted by a click on a column title, like the table on the panel site.
+class RkzSort {
+  static const String name = 'rkz-name';
+  static const String user = 'rkz-user';
+  static const String enterprise = 'rkz-enterprise';
+  static const values = [name, user, enterprise];
+}
+
+final rkzSortDesc = false.obs;
+final rkzOnlyOnline = false.obs;
+
+Widget rkzPeerListHeader(BuildContext context) {
+  final color = Theme.of(context).textTheme.titleLarge?.color;
+  Widget title(String text, String key) => Obx(() {
+        final on = peerSort.value == key ||
+            (key == RkzSort.name && !RkzSort.values.contains(peerSort.value));
+        return InkWell(
+          borderRadius: BorderRadius.circular(6),
+          onTap: () {
+            if (on) {
+              rkzSortDesc.value = !rkzSortDesc.value;
+            } else {
+              rkzSortDesc.value = false;
+              peerSort.value = key;
+              bind.setLocalFlutterOption(k: kOptionPeerSorting, v: key);
+            }
+          },
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              Text(text,
+                  style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: color?.withOpacity(on ? 0.9 : 0.55))),
+              if (on)
+                Icon(
+                        rkzSortDesc.value
+                            ? Icons.arrow_downward_rounded
+                            : Icons.arrow_upward_rounded,
+                        size: 13,
+                        color: color?.withOpacity(0.9))
+                    .marginOnly(left: 4),
+            ]),
+          ),
+        );
+      });
+  return Container(
+    height: 34,
+    decoration: BoxDecoration(
+        border: Border(
+            bottom: BorderSide(
+                color: Theme.of(context).dividerColor.withOpacity(0.6)))),
+    child: rkzPeerRow(
+      lead: const SizedBox.shrink(),
+      name: title('Название', RkzSort.name),
+      user: title('Пользователь', RkzSort.user),
+      enterprise: title('Предприятие', RkzSort.enterprise),
+      tail: const SizedBox.shrink(),
+    ),
+  );
+}
+
 final peerSearchTextController =
     TextEditingController(text: peerSearchText.value);
 
@@ -334,8 +397,9 @@ class _PeersViewState extends State<_PeersView>
           final skipIfNotActive = skipIfIsWeb || skipIfMobile || !_isActive;
           if (!skipIfNotActive && (_queryCount < _maxQueryCount || !p)) {
             if (now.difference(_lastQueryTime) >= _queryInterval) {
-              if (_curPeers.isNotEmpty) {
-                bind.queryOnlines(ids: _curPeers.toList(growable: false));
+              final ids = _rkzQueryIds();
+              if (ids.isNotEmpty) {
+                bind.queryOnlines(ids: ids);
                 _lastQueryTime = DateTime.now();
                 _queryCount += 1;
               }
@@ -347,9 +411,15 @@ class _PeersViewState extends State<_PeersView>
     }();
   }
 
+  // rkz: every computer of the list is asked, not only the rows on screen. The "online only"
+  // filter hides rows, and a hidden computer must still be able to come back when it goes online.
+  List<String> _rkzQueryIds() =>
+      widget.peers.peers.map((e) => e.id).toList(growable: false);
+
   _queryOnlines(bool isLoadEvent) {
-    if (_curPeers.isNotEmpty) {
-      bind.queryOnlines(ids: _curPeers.toList(growable: false));
+    final ids = _rkzQueryIds();
+    if (ids.isNotEmpty) {
+      bind.queryOnlines(ids: ids);
       _queryCount = 0;
     }
     _lastQueryPeers = {..._curPeers};
@@ -366,33 +436,25 @@ class _PeersViewState extends State<_PeersView>
       peers = peers.where((peer) => widget.peerFilter!(peer)).toList();
     }
 
-    // fallback to id sorting
-    if (!PeerSortType.values.contains(sortedBy)) {
-      sortedBy = PeerSortType.remoteId;
-      bind.setLocalFlutterOption(
-        k: kOptionPeerSorting,
-        v: sortedBy,
-      );
-    }
-
-    if (widget.peers.loadEvent != LoadEvent.recent) {
+    // rkz: sorted by the column chosen in the list header; by name until one is chosen
+    final desc = rkzSortDesc.value;
+    String nameOf(Peer p) => (p.alias.isEmpty ? p.id : p.alias).toLowerCase();
+    String keyOf(Peer p) {
       switch (sortedBy) {
-        case PeerSortType.remoteId:
-          peers.sort((p1, p2) => p1.getId().compareTo(p2.getId()));
-          break;
-        case PeerSortType.remoteHost:
-          peers.sort((p1, p2) =>
-              p1.hostname.toLowerCase().compareTo(p2.hostname.toLowerCase()));
-          break;
-        case PeerSortType.username:
-          peers.sort((p1, p2) =>
-              p1.username.toLowerCase().compareTo(p2.username.toLowerCase()));
-          break;
-        case PeerSortType.status:
-          peers.sort((p1, p2) => p1.online ? -1 : 1);
-          break;
+        case RkzSort.user:
+          return p.username.toLowerCase();
+        case RkzSort.enterprise:
+          return p.tags.join(', ').toLowerCase();
+        default:
+          return nameOf(p);
       }
     }
+
+    peers.sort((a, b) {
+      var r = keyOf(a).compareTo(keyOf(b));
+      if (r == 0) r = nameOf(a).compareTo(nameOf(b));
+      return desc ? -r : r;
+    });
 
     searchText = searchText.trim();
     if (searchText.isEmpty) {
@@ -520,7 +582,8 @@ class AddressBookPeersView extends BasePeersView {
           key: key,
           peerTabIndex: PeerTabIndex.ab,
           peerFilter: (Peer peer) =>
-              _hitTag(gFFI.abModel.selectedTags, peer.tags),
+              _hitTag(gFFI.abModel.selectedTags, peer.tags) &&
+              (!rkzOnlyOnline.value || peer.online),
           peerCardBuilder: (Peer peer) => AddressBookPeerCard(
             peer: peer,
             menuPadding: menuPadding,

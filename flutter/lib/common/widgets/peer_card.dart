@@ -46,27 +46,6 @@ Widget rkzPeerRow(
   ]);
 }
 
-Widget rkzPeerListHeader(BuildContext context) {
-  final style = TextStyle(
-      fontSize: 12,
-      fontWeight: FontWeight.w600,
-      color: Theme.of(context).textTheme.titleLarge?.color?.withOpacity(0.55));
-  return Container(
-    height: 34,
-    decoration: BoxDecoration(
-        border: Border(
-            bottom: BorderSide(
-                color: Theme.of(context).dividerColor.withOpacity(0.6)))),
-    child: rkzPeerRow(
-      lead: const SizedBox.shrink(),
-      name: Text('Название', style: style),
-      user: Text('Пользователь', style: style),
-      enterprise: Text('Предприятие', style: style),
-      tail: const SizedBox.shrink(),
-    ),
-  );
-}
-
 bool? hideUsernameOnCard;
 
 class _PeerCard extends StatefulWidget {

@@ -561,29 +561,10 @@ class _PeerTabPageState extends State<PeerTabPage>
       gFFI.abModel.current.canWrite();
 
   List<Widget> _landscapeRightActions(BuildContext context) {
-    final model = Provider.of<PeerTabModel>(context);
+    // rkz: search, sorting and enterprises moved above the list, only refresh is left here
     return [
-      const PeerSearchBar().marginOnly(right: 13),
       _createRefresh(
           index: PeerTabIndex.ab, loading: gFFI.abModel.currentAbLoading),
-      _createRefresh(
-          index: PeerTabIndex.group, loading: gFFI.groupModel.groupLoading),
-      Offstage(
-        offstage: model.currentTabCachedPeers.isEmpty,
-        child: _createMultiSelection(),
-      ),
-      Offstage(
-        offstage: model.currentTab == PeerTabIndex.recent.index,
-        child: PeerSortDropdown(),
-      ),
-      Offstage(
-        offstage: !_showWebConsole(model),
-        child: _openWebConsole(),
-      ),
-      Offstage(
-        offstage: model.currentTab != PeerTabIndex.ab.index,
-        child: _toggleTags(),
-      ),
     ];
   }
 

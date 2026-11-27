@@ -72,40 +72,92 @@ class _AddressBookState extends State<AddressBook> {
         }
       });
 
+  // rkz: no left pane. Search, enterprises and "online only" stand above the list, like the
+  // filters on the panel site.
   Widget _buildAddressBookLandscape() {
-    return Row(
-      children: [
-        Offstage(
-            offstage: hideAbTagsPanel.value,
-            child: Container(
-              decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                      color: Theme.of(context).colorScheme.background)),
-              child: Container(
-                width: 200,
-                height: double.infinity,
-                child: Column(
-                  children: [
-                    _buildAbDropdown(),
-                    _buildTagHeader().marginOnly(
-                        left: 8.0,
-                        right: gFFI.abModel.legacyMode.value ? 8.0 : 0,
-                        top: gFFI.abModel.legacyMode.value ? 8.0 : 0),
-                    Expanded(
-                      child: Container(
-                        width: double.infinity,
-                        height: double.infinity,
-                        child: _buildTags(),
-                      ),
-                    ),
-                    _buildAbPermission(),
-                  ],
+    return Column(
+      children: [_rkzFilters().marginOnly(bottom: 10), _buildPeersViews()],
+    );
+  }
+
+  Widget _rkzFilters() {
+    final theme = Theme.of(context);
+    final text = theme.textTheme.titleLarge?.color;
+    // the accent itself is too pale for small text on a light background
+    final accent = theme.brightness == Brightness.dark
+        ? theme.colorScheme.primary
+        : Color.lerp(theme.colorScheme.primary, Colors.black, 0.25)!;
+    Widget chip(String label, bool on, VoidCallback onTap) => InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            decoration: BoxDecoration(
+              color: on
+                  ? theme.colorScheme.primary.withOpacity(0.16)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Text(label,
+                style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: on ? FontWeight.w600 : FontWeight.w500,
+                    color: on ? accent : text?.withOpacity(0.8))),
+          ),
+        );
+    Widget group(Widget child) => Container(
+          padding: const EdgeInsets.all(3),
+          decoration: BoxDecoration(
+              border:
+                  Border.all(color: theme.dividerColor.withOpacity(0.6)),
+              borderRadius: BorderRadius.circular(18)),
+          child: child,
+        );
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: Obx(() {
+        final tags = gFFI.abModel.currentAbTags.toList()..sort();
+        final selected = gFFI.abModel.selectedTags;
+        bool only(String tag) => selected.length == 1 && selected.contains(tag);
+        void pick(String? tag) {
+          selected.clear();
+          if (tag != null) selected.add(tag);
+        }
+
+        return Wrap(
+          spacing: 10,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            SizedBox(
+              width: 260,
+              height: 36,
+              child: TextField(
+                controller: peerSearchTextController,
+                onChanged: (v) => peerSearchText.value = v,
+                maxLines: 1,
+                style: const TextStyle(fontSize: 13),
+                decoration: InputDecoration(
+                  hintText: 'Поиск: имя, ID',
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12, vertical: 10),
+                  prefixIcon: Icon(Icons.search_rounded,
+                      size: 18, color: theme.hintColor),
+                  prefixIconConstraints: const BoxConstraints(minWidth: 36),
                 ),
               ),
-            ).marginOnly(right: 12.0)),
-        _buildPeersViews()
-      ],
+            ),
+            group(Wrap(children: [
+              chip('Все', selected.isEmpty, () => pick(null)),
+              for (final t in tags) chip(t, only(t), () => pick(t)),
+              chip('Не назначено', only(kUntagged), () => pick(kUntagged)),
+            ])),
+            group(chip('Только в сети', rkzOnlyOnline.value,
+                () => rkzOnlyOnline.value = !rkzOnlyOnline.value)),
+          ],
+        );
+      }),
     );
   }
 
