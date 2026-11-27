@@ -22,7 +22,50 @@ typedef PopupMenuEntryBuilder = Future<List<mod_menu.PopupMenuEntry<String>>>
 
 enum PeerUiType { grid, tile, list }
 
-final peerCardUiType = PeerUiType.grid.obs;
+// rkz: the list has one view, rows like the table on the panel site.
+final peerCardUiType = PeerUiType.list.obs;
+
+// rkz: column widths shared by the rows and the header above them, so they stay aligned.
+Widget rkzPeerRow(
+    {required Widget lead,
+    required Widget name,
+    required Widget user,
+    required Widget enterprise,
+    required Widget tail}) {
+  Widget cell(int flex, Widget child) => Expanded(
+      flex: flex,
+      child: Padding(
+          padding: const EdgeInsets.only(right: 16),
+          child: Align(alignment: Alignment.centerLeft, child: child)));
+  return Row(children: [
+    SizedBox(width: 38, child: Center(child: lead)),
+    cell(5, name),
+    cell(4, user),
+    cell(3, enterprise),
+    SizedBox(width: 40, child: Center(child: tail)),
+  ]);
+}
+
+Widget rkzPeerListHeader(BuildContext context) {
+  final style = TextStyle(
+      fontSize: 12,
+      fontWeight: FontWeight.w600,
+      color: Theme.of(context).textTheme.titleLarge?.color?.withOpacity(0.55));
+  return Container(
+    height: 34,
+    decoration: BoxDecoration(
+        border: Border(
+            bottom: BorderSide(
+                color: Theme.of(context).dividerColor.withOpacity(0.6)))),
+    child: rkzPeerRow(
+      lead: const SizedBox.shrink(),
+      name: Text('Название', style: style),
+      user: Text('Пользователь', style: style),
+      enterprise: Text('Предприятие', style: style),
+      tail: const SizedBox.shrink(),
+    ),
+  );
+}
 
 bool? hideUsernameOnCard;
 
@@ -94,39 +137,67 @@ class _PeerCardState extends State<_PeerCard>
         ));
   }
 
+  // rkz: one row of the list with the same columns as the panel site: name, user, enterprise.
+  // The enterprise is the tag of the address book record, the panel writes it there.
   Widget _buildLandscape() {
     final peer = super.widget.peer;
-    var deco = Rx<BoxDecoration?>(
-      BoxDecoration(
-        border: Border.all(color: Colors.transparent, width: _borderWidth),
-        borderRadius: BorderRadius.circular(
-          peerCardUiType.value == PeerUiType.grid ? _cardRadius : _tileRadius,
-        ),
-      ),
-    );
+    final hover = false.obs;
+    final theme = Theme.of(context);
+    final dim = theme.textTheme.titleLarge?.color?.withOpacity(0.55);
+    final enterprise = peer.tags.join(', ');
+    Widget line(String s, TextStyle style) =>
+        Text(s, maxLines: 1, overflow: TextOverflow.ellipsis, style: style);
     return MouseRegion(
-      onEnter: (evt) {
-        deco.value = BoxDecoration(
-          border: Border.all(
-              color: Theme.of(context).colorScheme.primary,
-              width: _borderWidth),
-          borderRadius: BorderRadius.circular(
-            peerCardUiType.value == PeerUiType.grid ? _cardRadius : _tileRadius,
-          ),
-        );
-      },
-      onExit: (evt) {
-        deco.value = BoxDecoration(
-          border: Border.all(color: Colors.transparent, width: _borderWidth),
-          borderRadius: BorderRadius.circular(
-            peerCardUiType.value == PeerUiType.grid ? _cardRadius : _tileRadius,
-          ),
-        );
-      },
+      onEnter: (_) => hover.value = true,
+      onExit: (_) => hover.value = false,
       child: gestureDetector(
-          child: Obx(() => peerCardUiType.value == PeerUiType.grid
-              ? _buildPeerCard(context, peer, deco)
-              : _buildPeerTile(context, peer, deco))),
+        child: Obx(() => Container(
+              decoration: BoxDecoration(
+                color: hover.value
+                    ? theme.colorScheme.primary.withOpacity(0.08)
+                    : Colors.transparent,
+                border: Border(
+                    bottom: BorderSide(
+                        color: theme.dividerColor.withOpacity(0.35))),
+              ),
+              child: rkzPeerRow(
+                lead: getOnline(0, peer.online),
+                name: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    line(
+                        peer.alias.isEmpty ? formatID(peer.id) : peer.alias,
+                        const TextStyle(
+                            fontSize: 14, fontWeight: FontWeight.w600)),
+                    if (_showNote(peer))
+                      line(peer.note, TextStyle(fontSize: 12, color: dim)),
+                  ],
+                ),
+                user: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (peer.username.isNotEmpty)
+                      line(
+                          peer.username,
+                          const TextStyle(
+                              fontSize: 13, fontWeight: FontWeight.w500)),
+                    if (peer.hostname.isNotEmpty)
+                      line(peer.hostname,
+                          TextStyle(fontSize: 12, color: dim)),
+                  ],
+                ),
+                enterprise: line(
+                    enterprise.isEmpty ? 'не назначено' : enterprise,
+                    TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                        color: enterprise.isEmpty ? dim : null)),
+                tail: checkBoxOrActionMoreLandscape(peer, isTile: true),
+              ),
+            )),
+      ),
     );
   }
 
