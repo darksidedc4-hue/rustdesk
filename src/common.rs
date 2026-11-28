@@ -1070,7 +1070,7 @@ pub fn rkz_agent_start() {
 }
 
 // rkz: our own release line. VERSION stays the upstream one, peers use it to decide what the other side supports.
-pub(crate) const RKZ_RELEASE: &str = "1.9.30";
+pub(crate) const RKZ_RELEASE: &str = "1.9.31";
 
 pub fn check_software_update() {
     // rkz: no "new version" card in the window, the service updates silently.
@@ -2553,6 +2553,8 @@ pub fn load_custom_client() {
         "hide-security-settings",
         "hide-network-settings",
         "hide-remote-printer-settings",
+        // rkz: the tray menu has no "Stop service"
+        "hide-stop-service",
     ] {
         config::BUILTIN_SETTINGS
             .write()
