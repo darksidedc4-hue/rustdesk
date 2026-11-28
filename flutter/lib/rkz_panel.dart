@@ -50,7 +50,8 @@ Future<dynamic> _rkzRequest(String path,
 /// only through the panel: under an administrator's account (computers of its enterprise), or
 /// from a computer the panel gave the right to enter (all computers). The panel answers with a
 /// one-time pass, or, for a computer on an old build that knows no passes, with its password.
-Future<({String pass, String why})> rkzSecret(String id) async {
+/// [manual]: an old build whose password the panel does not know; it may be typed by hand.
+Future<({String pass, String why, bool manual})> rkzSecret(String id) async {
   final peer = id.replaceAll(' ', '');
   var why = 'Войдите в учётную запись: подключаться можно только под учёткой '
       'администратора или с компьютера, которому в панели дано право входа.';
@@ -61,8 +62,12 @@ Future<({String pass, String why})> rkzSecret(String id) async {
       'me': {'id': await bind.mainGetMyId(), 'uuid': await bind.mainGetUuid()},
     });
     final pass = got is Map ? '${got['pass'] ?? ''}' : '';
-    if (pass.isNotEmpty) return (pass: pass, why: '');
+    if (pass.isNotEmpty) return (pass: pass, why: '', manual: false);
     if (got is Map && '${got['why'] ?? ''}'.isNotEmpty) why = '${got['why']}';
+    // asked as this computer the answer would be the same
+    if (got is Map && got['manual'] == true) {
+      return (pass: '', why: why, manual: true);
+    }
   }
   // without an account, or when the account may not: as this computer
   final got = await _rkzRequest('api/machine/pass', body: {
@@ -71,9 +76,12 @@ Future<({String pass, String why})> rkzSecret(String id) async {
     'uuid': await bind.mainGetUuid(),
   });
   final pass = got is Map ? '${got['pass'] ?? ''}' : '';
-  if (pass.isNotEmpty) return (pass: pass, why: '');
+  if (pass.isNotEmpty) return (pass: pass, why: '', manual: false);
+  if (got is Map && got['manual'] == true) {
+    return (pass: '', why: '${got['why'] ?? why}', manual: true);
+  }
   if (got == null) why = 'Панель не отвечает, пропуск взять негде.';
-  return (pass: '', why: why);
+  return (pass: '', why: why, manual: false);
 }
 
 /// A one-time pass for this computer, or null. Asked before a session starts, so that it starts
@@ -85,12 +93,23 @@ Future<String?> rkzPass(String id) async {
 
 final _rkzAsked = <String, DateTime>{};
 
+/// Sessions where a password was just typed by hand.
+final _rkzTyped = <String>{};
+
 /// The computer of a session asks for a password. Nobody types one: the panel gives a pass to
 /// whoever may enter. A second request right after the first means the pass was refused; then
-/// the person is told there is no access, and no password field is offered.
+/// the person is told there is no access, and no password field is offered. The exception is a
+/// computer on an old build whose password the panel does not know (the owner, 29.11): its
+/// password may be typed by hand.
 Future<void> rkzLoginByPanel(
     SessionID sessionId, String peerId, OverlayDialogManager dm) async {
   final key = sessionId.toString();
+  // the computer asks again after a typed password: it did not fit
+  if (_rkzTyped.remove(key)) {
+    _rkzAsked.remove(key);
+    _rkzPasswordDialog(sessionId, dm, 'Пароль не подошёл. Попробуйте ещё раз.');
+    return;
+  }
   final last = _rkzAsked[key];
   final again = last != null &&
       DateTime.now().difference(last) < const Duration(seconds: 30);
@@ -111,6 +130,11 @@ Future<void> rkzLoginByPanel(
       return;
     }
     why = got.why;
+    if (got.manual) {
+      _rkzAsked.remove(key);
+      _rkzPasswordDialog(sessionId, dm, why);
+      return;
+    }
   }
   _rkzAsked.remove(key);
   dm.dismissAll();
@@ -124,6 +148,58 @@ Future<void> rkzLoginByPanel(
           }),
         ],
       ));
+}
+
+/// The text of why the panel cannot open the computer, and a field for its password.
+void _rkzPasswordDialog(
+    SessionID sessionId, OverlayDialogManager dm, String text) {
+  final controller = TextEditingController();
+  dm.dismissAll();
+  dm.show((setState, close, context) {
+    submit() {
+      final password = controller.text;
+      if (password.isEmpty) return;
+      _rkzTyped.add(sessionId.toString());
+      close();
+      bind.sessionLogin(
+          sessionId: sessionId,
+          osUsername: '',
+          osPassword: '',
+          password: password,
+          remember: false);
+    }
+
+    cancel() {
+      close();
+      closeConnection();
+    }
+
+    return CustomAlertDialog(
+      title: const Text('Вход по паролю'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(text),
+          const SizedBox(height: 14),
+          TextField(
+            controller: controller,
+            obscureText: true,
+            autofocus: true,
+            decoration:
+                const InputDecoration(labelText: 'Пароль этого компьютера'),
+            onSubmitted: (_) => submit(),
+          ),
+        ],
+      ),
+      actions: [
+        dialogButton('Закрыть', onPressed: cancel, isOutline: true),
+        dialogButton('Войти', onPressed: submit),
+      ],
+      onSubmit: submit,
+      onCancel: cancel,
+    );
+  });
 }
 
 Future<void> rkzRefreshBusy() async {

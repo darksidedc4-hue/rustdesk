@@ -165,6 +165,11 @@ class UserModel {
       gFFI.abModel.pullAb(force: ForcePullAb.listAndCurrent, quiet: false),
       gFFI.groupModel.pull()
     ]);
+    // rkz: on the first login of an account the panel fills its address book a few seconds later
+    Future.delayed(
+        const Duration(seconds: 6),
+        () => gFFI.abModel
+            .pullAb(force: ForcePullAb.listAndCurrent, quiet: true));
   }
 
   Future<void> logOut({String? apiServer}) async {
