@@ -1084,20 +1084,38 @@ class _MonitorMenu extends StatelessWidget {
     );
   }
 
-  // rkz: the picture on the button is the monitors of that computer with the one shown now marked
+  // rkz: the button is a monitor with the number of the one shown now (the owner: no scheme of the
+  // monitors, only this button)
   Widget rkzNextMonitorButton() {
     final pi = ffi.ffiModel.pi;
     final count = pi.displays.length;
     final cur = CurrentDisplayState.find(id).value;
-    final width = SimpleWrapper<double>(0);
-    final monitorsIcon =
-        globalMonitorsWidget(width, Colors.white, Colors.black38);
+    final known = cur >= 0 && cur < count;
     return _IconMenuButton(
-      tooltip: cur >= 0 && cur < count
+      tooltip: known
           ? 'Следующий монитор (сейчас ${cur + 1} из $count)'
           : 'Следующий монитор',
-      icon: monitorsIcon,
-      width: width.value,
+      icon: Container(
+        alignment: AlignmentDirectional.center,
+        constraints: const BoxConstraints(minHeight: _ToolbarTheme.height),
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            SvgPicture.asset(
+              "assets/screen.svg",
+              colorFilter: ColorFilter.mode(Colors.white, BlendMode.srcIn),
+            ),
+            Text(
+              known ? '${cur + 1}' : '1',
+              style: TextStyle(
+                color: _ToolbarTheme.blueColor,
+                fontSize: 12,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ],
+        ),
+      ),
       color: _ToolbarTheme.blueColor,
       hoverColor: _ToolbarTheme.hoverBlueColor,
       onPressed: () {
