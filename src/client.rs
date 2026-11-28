@@ -5033,7 +5033,7 @@ pub trait Interface: Send + Clone + 'static + Sized {
     }
 
     fn is_policy_relay(&self) -> bool {
-        self.get_lch().read().unwrap().policy_relay
+        self.get_lch().read().unwrap().policy_relay || rkz_transport() == "relay"
     }
 
     fn get_switch_code(&self) -> String {

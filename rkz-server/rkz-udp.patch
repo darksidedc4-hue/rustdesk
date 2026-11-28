@@ -1,0 +1,330 @@
+diff --git a/libs/hbb_common/protos/rendezvous.proto b/libs/hbb_common/protos/rendezvous.proto
+index fac9aa4..835b9c9 100644
+--- a/libs/hbb_common/protos/rendezvous.proto
++++ b/libs/hbb_common/protos/rendezvous.proto
+@@ -21,13 +21,24 @@ message PunchHoleRequest {
+   string licence_key = 3;
+   ConnType conn_type = 4;
+   string token = 5;
++  string version = 6;
++  int32 udp_port = 7;
++  bool force_relay = 8;
++  int32 upnp_port = 9;
++  bytes socket_addr_v6 = 10;
++  string switch_code = 11;
++  string webrtc_sdp_offer = 12;
+ }
+ 
+ message PunchHole { 
+   bytes socket_addr = 1;
+   string relay_server = 2;
+   NatType nat_type = 3;
+-  string request_region = 4;
++  int32 udp_port = 4;
++  bool force_relay = 5;
++  int32 upnp_port = 6;
++  bytes socket_addr_v6 = 7;
++  string webrtc_sdp_offer = 10;
+ }
+ 
+ message TestNatRequest {
+@@ -52,7 +63,9 @@ message PunchHoleSent {
+   string relay_server = 3;
+   NatType nat_type = 4;
+   string version = 5;
+-  string request_region = 6;
++  int32 upnp_port = 6;
++  bytes socket_addr_v6 = 7;
++  string webrtc_sdp_answer = 8;
+ }
+ 
+ message RegisterPk {
+@@ -92,6 +105,11 @@ message PunchHoleResponse {
+     bool is_local = 6;
+   }
+   string other_failure = 7;
++  int32 feedback = 8;
++  bool is_udp = 9;
++  int32 upnp_port = 10;
++  bytes socket_addr_v6 = 11;
++  string webrtc_sdp_answer = 12;
+ }
+ 
+ message ConfigUpdate {
+@@ -108,7 +126,6 @@ message RequestRelay {
+   string licence_key = 6;
+   ConnType conn_type = 7;
+   string token = 8;
+-  string request_region = 9;
+ }
+ 
+ message RelayResponse {
+@@ -121,7 +138,10 @@ message RelayResponse {
+   }
+   string refuse_reason = 6;
+   string version = 7;
+-  string request_region = 8;
++  int32 feedback = 9;
++  bytes socket_addr_v6 = 10;
++  int32 upnp_port = 11;
++  string webrtc_sdp_answer = 12;
+ }
+ 
+ message SoftwareUpdate { string url = 1; }
+@@ -133,7 +153,7 @@ message SoftwareUpdate { string url = 1; }
+ message FetchLocalAddr { 
+   bytes socket_addr = 1; 
+   string relay_server = 2;
+-  string request_region = 3;
++  bytes socket_addr_v6 = 3;
+ }
+ 
+ message LocalAddr {
+@@ -142,7 +162,7 @@ message LocalAddr {
+   string relay_server = 3;
+   string id = 4;
+   string version = 5;
+-  string request_region = 6;
++  bytes socket_addr_v6 = 6;
+ }
+ 
+ message PeerDiscovery {
+@@ -168,6 +188,13 @@ message KeyExchange {
+   repeated bytes keys = 1; 
+ }
+ 
++message IceCandidate {
++  string id = 1;
++  bytes socket_addr = 2;
++  string session_key = 3;
++  string candidate = 4;
++}
++
+ message RendezvousMessage {
+   oneof union {
+     RegisterPeer register_peer = 6;
+@@ -190,5 +217,6 @@ message RendezvousMessage {
+     OnlineRequest online_request = 23;
+     OnlineResponse online_response = 24;
+     KeyExchange key_exchange = 25;
++    IceCandidate ice_candidate = 29;
+   }
+ }
+diff --git a/src/rendezvous_server.rs b/src/rendezvous_server.rs
+index 224f8d9..ffd6b5e 100644
+--- a/src/rendezvous_server.rs
++++ b/src/rendezvous_server.rs
+@@ -418,6 +418,16 @@ impl RendezvousServer {
+                 Some(rendezvous_message::Union::LocalAddr(la)) => {
+                     self.handle_local_addr(la, addr, Some(socket)).await?;
+                 }
++                // rkz: a client asks under which UDP port its socket is seen from here. That port is
++                // what it then offers the other side for a UDP punch; without an answer it offers none.
++                Some(rendezvous_message::Union::TestNatRequest(_)) => {
++                    let mut msg_out = RendezvousMessage::new();
++                    msg_out.set_test_nat_response(TestNatResponse {
++                        port: addr.port() as _,
++                        ..Default::default()
++                    });
++                    socket.send(&msg_out, addr).await?;
++                }
+                 Some(rendezvous_message::Union::ConfigureUpdate(mut cu)) => {
+                     if try_into_v4(addr).ip().is_loopback() && cu.serial > self.inner.serial {
+                         let mut inner: Inner = (*self.inner).clone();
+@@ -505,8 +515,40 @@ impl RendezvousServer {
+                             rr.relay_server = self.get_relay_server(addr.ip(), addr_b.ip());
+                         }
+                     }
++                    // rkz: a WebRTC answer may ride on the relay answer; its candidates follow it
++                    let keep = !rr.webrtc_sdp_answer.is_empty();
+                     msg_out.set_relay_response(rr);
+-                    allow_err!(self.send_to_tcp_sync(msg_out, addr_b).await);
++                    if keep {
++                        self.send_to_tcp_keep(msg_out, addr_b).await;
++                    } else {
++                        allow_err!(self.send_to_tcp_sync(msg_out, addr_b).await);
++                    }
++                }
++                // rkz: WebRTC candidates. The caller sends its own over the connection its request came
++                // on and names the peer by ID: they go to the peer the way the request did. The peer
++                // sends its own over a connection of their own and names the caller by the address it
++                // got in the request: they go to the caller's connection, which is kept for them.
++                Some(rendezvous_message::Union::IceCandidate(mut ice)) => {
++                    if !ice.id.is_empty() {
++                        // only a connection that has made a request (and passed its key check) may
++                        // reach a peer this way
++                        if sink.is_none() {
++                            if let Some(peer) = self.pm.get_in_memory(&ice.id).await {
++                                let peer_addr = peer.read().await.socket_addr;
++                                ice.socket_addr = AddrMangle::encode(addr).into();
++                                let mut msg_out = RendezvousMessage::new();
++                                msg_out.set_ice_candidate(ice);
++                                self.tx.send(Data::Msg(msg_out.into(), peer_addr)).ok();
++                            }
++                        }
++                    } else if !ice.socket_addr.is_empty() {
++                        let addr_a = AddrMangle::decode(&ice.socket_addr);
++                        ice.socket_addr = Default::default();
++                        let mut msg_out = RendezvousMessage::new();
++                        msg_out.set_ice_candidate(ice);
++                        self.send_to_tcp_keep(msg_out, addr_a).await;
++                    }
++                    return true;
+                 }
+                 Some(rendezvous_message::Union::PunchHoleSent(phs)) => {
+                     allow_err!(self.handle_hole_sent(phs, addr, None).await);
+@@ -749,20 +791,48 @@ impl RendezvousServer {
+             &addr
+         );
+         let mut msg_out = RendezvousMessage::new();
++        // rkz: B's WebRTC answer and IPv6 address travel to A as they came. After an answer A's
++        // connection is kept: B's candidates follow over it.
++        let keep = !phs.webrtc_sdp_answer.is_empty();
+         let mut p = PunchHoleResponse {
+             socket_addr: AddrMangle::encode(addr).into(),
+-            pk: self.get_pk(&phs.version, phs.id).await,
+             relay_server: phs.relay_server.clone(),
++            socket_addr_v6: phs.socket_addr_v6.clone(),
++            webrtc_sdp_answer: phs.webrtc_sdp_answer.clone(),
++            pk: self.get_pk(&phs.version, phs.id).await,
+             ..Default::default()
+         };
+         if let Ok(t) = phs.nat_type.enum_value() {
+             p.set_nat_type(t);
+         }
+-        msg_out.set_punch_hole_response(p);
+         if let Some(socket) = socket {
+-            socket.send(&msg_out, addr_a).await?;
++            // rkz: B answered from a fresh UDP socket, so `addr` is the address that socket is seen
++            // under: the one A has to aim its own UDP socket at. A asked over TCP and waits there.
++            // Only when no such request waits is this the old exchange, in which A asked over UDP.
++            if self
++                .tcp_punch
++                .lock()
++                .await
++                .contains_key(&try_into_v4(addr_a))
++            {
++                p.is_udp = true;
++                msg_out.set_punch_hole_response(p);
++                if keep {
++                    self.send_to_tcp_keep(msg_out, addr_a).await;
++                } else {
++                    self.send_to_tcp(msg_out, addr_a).await;
++                }
++            } else {
++                msg_out.set_punch_hole_response(p);
++                socket.send(&msg_out, addr_a).await?;
++            }
+         } else {
+-            self.send_to_tcp(msg_out, addr_a).await;
++            msg_out.set_punch_hole_response(p);
++            if keep {
++                self.send_to_tcp_keep(msg_out, addr_a).await;
++            } else {
++                self.send_to_tcp(msg_out, addr_a).await;
++            }
+         }
+         Ok(())
+     }
+@@ -785,6 +855,7 @@ impl RendezvousServer {
+         let mut msg_out = RendezvousMessage::new();
+         let mut p = PunchHoleResponse {
+             socket_addr: la.local_addr.clone(),
++            socket_addr_v6: la.socket_addr_v6.clone(),
+             pk: self.get_pk(&la.version, la.id).await,
+             relay_server: la.relay_server,
+             ..Default::default()
+@@ -891,7 +962,13 @@ impl RendezvousServer {
+                     }
+                 });
+             let socket_addr = AddrMangle::encode(addr).into();
+-            if same_intranet {
++            // rkz: inside one network the caller is normally handed the peer's local TCP address,
++            // and that exchange can carry nothing else. A request that brings a UDP port or a WebRTC
++            // offer asks for exactly those transports, so it takes the ordinary punch exchange even
++            // here. A caller that also wants TCP sends a plain request beside this one, and that
++            // one still gets the local address.
++            let carries_udp_or_webrtc = ph.udp_port > 0 || !ph.webrtc_sdp_offer.is_empty();
++            if same_intranet && !carries_udp_or_webrtc {
+                 log::debug!(
+                     "Fetch local addr {:?} {:?} request from {:?}",
+                     id,
+@@ -901,6 +978,7 @@ impl RendezvousServer {
+                 msg_out.set_fetch_local_addr(FetchLocalAddr {
+                     socket_addr,
+                     relay_server,
++                    socket_addr_v6: ph.socket_addr_v6.clone(),
+                     ..Default::default()
+                 });
+             } else {
+@@ -910,10 +988,17 @@ impl RendezvousServer {
+                     peer_addr,
+                     addr
+                 );
++                // rkz: what the caller offers (UDP port, IPv6 address, WebRTC offer) and its demand
++                // for the relay go to the peer as they came
+                 msg_out.set_punch_hole(PunchHole {
+                     socket_addr,
+                     nat_type: ph.nat_type,
+                     relay_server,
++                    udp_port: ph.udp_port,
++                    force_relay: ph.force_relay,
++                    upnp_port: ph.upnp_port,
++                    socket_addr_v6: ph.socket_addr_v6.clone(),
++                    webrtc_sdp_offer: ph.webrtc_sdp_offer.clone(),
+                     ..Default::default()
+                 });
+             }
+@@ -965,20 +1050,42 @@ impl RendezvousServer {
+         });
+     }
+ 
++    // rkz: sends to a waiting connection and leaves it waiting: after a WebRTC answer the other
++    // side's candidates follow over the same connection. The connection takes itself out of the
++    // table when it closes.
++    #[inline]
++    async fn send_to_tcp_keep(&mut self, msg: RendezvousMessage, addr: SocketAddr) {
++        let mut lock = self.tcp_punch.lock().await;
++        if let Some(sink) = lock.get_mut(&try_into_v4(addr)) {
++            // bounded: the table is shared by every connection, a stalled one must not hold it
++            if timeout(3_000, Self::send_to_one_sink(sink, msg))
++                .await
++                .is_err()
++            {
++                log::warn!("send to {:?} timed out", addr);
++            }
++        }
++    }
++
+     #[inline]
+     async fn send_to_sink(sink: &mut Option<Sink>, msg: RendezvousMessage) {
+         if let Some(sink) = sink.as_mut() {
+-            if let Ok(mut bytes) = msg.write_to_bytes() {
+-                if let Some(enc) = &mut sink.key.lock().await.as_mut() {
+-                    bytes = enc.enc(&bytes);
++            Self::send_to_one_sink(sink, msg).await;
++        }
++    }
++
++    #[inline]
++    async fn send_to_one_sink(sink: &mut Sink, msg: RendezvousMessage) {
++        if let Ok(mut bytes) = msg.write_to_bytes() {
++            if let Some(enc) = &mut sink.key.lock().await.as_mut() {
++                bytes = enc.enc(&bytes);
++            }
++            match &mut sink.tx {
++                SinkType::TcpStream(s) => {
++                    allow_err!(s.send(Bytes::from(bytes)).await);
+                 }
+-                match &mut sink.tx {
+-                    SinkType::TcpStream(s) => {
+-                        allow_err!(s.send(Bytes::from(bytes)).await);
+-                    }
+-                    SinkType::Ws(ws) => {
+-                        allow_err!(ws.send(tungstenite::Message::Binary(bytes)).await);
+-                    }
++                SinkType::Ws(ws) => {
++                    allow_err!(ws.send(tungstenite::Message::Binary(bytes)).await);
+                 }
+             }
+         }
