@@ -377,6 +377,9 @@ pub fn core_main() -> Option<CoreMainAction> {
             }
         } else if args[0] == "--tray" {
             if !crate::check_process("--tray", true) {
+                // rkz: help requests announced to an administrator logged in under a panel account
+                #[cfg(windows)]
+                crate::rkz::help_watch();
                 crate::tray::start_tray();
             }
             return None;

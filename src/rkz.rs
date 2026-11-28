@@ -660,6 +660,119 @@ fn work_sent(sent: &[(WorkKey, WorkDay)]) {
     work_save(&w);
 }
 
+// ---------------------------------------------------------------- help requests for administrators
+
+/// An administrator logged in to the program under a panel account is told when somebody presses
+/// «Нужна помощь»: a Windows notification, and a click on it connects to that computer (the owner,
+/// 29.11). It runs in the tray process, so it works while the main window is closed. Requests open
+/// when it starts are not announced, only those that come later.
+pub fn help_watch() {
+    std::thread::spawn(|| {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(
+                None,
+                windows::Win32::System::Com::COINIT_MULTITHREADED,
+            );
+        }
+        let mut seen: Option<i64> = None;
+        loop {
+            std::thread::sleep(Duration::from_secs(15));
+            // read from the file: the login happens in the main window, which is another process
+            let token = hbb_common::config::LocalConfig::get_option_from_file("access_token");
+            if token.is_empty() {
+                seen = None;
+                continue;
+            }
+            let list = match help_list(&token) {
+                Ok(list) => list,
+                Err(e) => {
+                    log::debug!("rkz: help requests not read: {}", e);
+                    continue;
+                }
+            };
+            let top = list.iter().filter_map(|r| r["id"].as_i64()).max().unwrap_or(0);
+            if let Some(seen) = seen {
+                for r in list.iter().filter(|r| r["id"].as_i64().unwrap_or(0) > seen) {
+                    help_toast(r);
+                }
+            }
+            seen = Some(seen.unwrap_or(0).max(top));
+        }
+    });
+}
+
+fn help_list(token: &str) -> ResultType<Vec<Value>> {
+    let url = format!("{}api/client/help", RKZ_PANEL_URL);
+    let resp = crate::hbbs_http::create_http_client_with_url(&url)
+        .get(&url)
+        .header("Authorization", format!("Bearer {}", token))
+        .timeout(Duration::from_secs(8))
+        .send()?;
+    if !resp.status().is_success() {
+        hbb_common::bail!("the panel answered {}", resp.status().as_u16());
+    }
+    let v: Value = serde_json::from_str(&resp.text()?)?;
+    Ok(v.as_array().cloned().unwrap_or_default())
+}
+
+fn xml_text(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// The notification of one request. Clicking it opens the same link as «Подключиться» in the
+/// panel, so the program connects to that computer whether its window is open or not.
+fn help_toast(r: &Value) {
+    use chrono::TimeZone;
+    let peer = r["peer"].as_str().unwrap_or("");
+    if peer.is_empty() || !peer.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return;
+    }
+    let name = xml_text(r["name"].as_str().unwrap_or(peer));
+    let host = xml_text(r["host"].as_str().unwrap_or(""));
+    let when = chrono::Local
+        .timestamp_opt(r["created"].as_i64().unwrap_or(0), 0)
+        .single()
+        .map(|t| t.format("%H:%M").to_string())
+        .unwrap_or_default();
+    let line = [host.as_str(), when.as_str()]
+        .iter()
+        .filter(|s| !s.is_empty())
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    let xml = format!(
+        "<toast activationType=\"protocol\" launch=\"rustdesk://connection/new/{peer}\" scenario=\"reminder\">\
+         <visual><binding template=\"ToastGeneric\">\
+         <text>Нужна помощь: {name}</text><text>{line}</text><text>Нажмите, чтобы подключиться</text>\
+         </binding></visual>\
+         <actions><action content=\"Подключиться\" activationType=\"protocol\" arguments=\"rustdesk://connection/new/{peer}\"/>\
+         <action content=\"Закрыть\" activationType=\"system\" arguments=\"dismiss\"/></actions>\
+         <audio src=\"ms-winsoundevent:Notification.Reminder\"/></toast>"
+    );
+    match show_toast(&xml) {
+        Ok(()) => log::info!("rkz: help request of {} announced", peer),
+        Err(e) => log::warn!("rkz: help notification not shown: {}", e),
+    }
+}
+
+fn show_toast(xml: &str) -> windows::core::Result<()> {
+    use windows::{
+        core::HSTRING,
+        Data::Xml::Dom::XmlDocument,
+        UI::Notifications::{ToastNotification, ToastNotificationManager},
+    };
+    // the same sender the program's other notifications use
+    const APP_ID: &str =
+        "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe";
+    let doc = XmlDocument::new()?;
+    doc.LoadXml(&HSTRING::from(xml))?;
+    let toast = ToastNotification::CreateToastNotification(&doc)?;
+    ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID))?.Show(&toast)
+}
+
 // ---------------------------------------------------------------- one-time passes
 
 /// Passes the panel issued for this computer within the last minute: (number, value, whose, and

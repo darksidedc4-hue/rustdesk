@@ -148,6 +148,10 @@ windows = { version = "0.61", features = [
     "Win32_System_WindowsProgramming",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
+    # rkz: notifications with a link to open (rkz.rs help_toast)
+    "Data_Xml_Dom",
+    "Foundation",
+    "UI_Notifications",
 ] }
 winreg = "0.11"
 windows-service = "0.6"
