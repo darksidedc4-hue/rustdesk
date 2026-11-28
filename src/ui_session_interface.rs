@@ -1802,6 +1802,10 @@ impl<T: InvokeUiSession> Interface for Session<T> {
         let received = self.lc.read().unwrap().received;
         let retry_for_relay = direct == Some(true) && !received;
         let retry = check_if_retry(msgtype, title, text, retry_for_relay);
+        // rkz: what ended the connection, for the panel's record of how sessions end
+        if msgtype.contains("error") || msgtype == "restarting" {
+            self.lc.write().unwrap().rkz_end = Some((msgtype.to_owned(), text.to_owned(), retry));
+        }
         self.ui_handler.msgbox(msgtype, title, text, link, retry);
     }
 

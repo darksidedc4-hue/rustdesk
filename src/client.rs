@@ -2977,6 +2977,10 @@ pub struct LoginConfigHandler {
     pub force_relay: bool,
     // rkz: the transport chosen in settings when it did not carry this connection, else empty
     pub rkz_transport_failed: String,
+    // rkz: the last error this connection showed (type, text, retried by the program) and the
+    // transport it went by, for the record of how it ended (rkz::session_end)
+    pub rkz_end: Option<(String, String, bool)>,
+    pub rkz_transport: String,
     // force_relay minus the WebSocket transport. ws forces relay for classic punching but says
     // nothing about ICE, so every WebRTC decision keys off this: policy means Relay-only ICE,
     // transport may still go direct.

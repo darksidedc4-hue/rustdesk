@@ -660,6 +660,54 @@ fn work_sent(sent: &[(WorkKey, WorkDay)]) {
     work_save(&w);
 }
 
+// ---------------------------------------------------------------- how sessions end
+
+/// Tells the panel how a connection from this program ended (the owner, 29.11: to tell real
+/// drops from sessions closed on purpose). `end`: the last error the session showed, as
+/// (message type, text, whether the program retries it); None when nobody saw an error, that is,
+/// the administrator closed it. A retried error is a drop of the connection.
+pub fn session_end(peer: String, end: Option<(String, String, bool)>, transport: String, secs: u64) {
+    std::thread::spawn(move || {
+        let (kind, text) = match &end {
+            None => ("closed", String::new()),
+            Some((t, text, _)) if t == "restarting" => ("restart", text.clone()),
+            Some((_, text, true)) => ("drop", text.clone()),
+            Some((_, text, false)) if text.to_lowercase().contains("offline") => ("offline", text.clone()),
+            Some((_, text, false)) => ("error", text.clone()),
+        };
+        let body = json!({
+            "peer": peer.clone(),
+            "kind": kind,
+            "text": text.chars().take(300).collect::<String>(),
+            "transport": transport,
+            "secs": secs,
+        });
+        // under the administrator's account, or, without one, as this computer
+        let token = hbb_common::config::LocalConfig::get_option("access_token");
+        let res = if !token.is_empty() {
+            let url = format!("{}api/client/session_end", RKZ_PANEL_URL);
+            crate::hbbs_http::create_http_client_with_url(&url)
+                .post(&url)
+                .header("Authorization", format!("Bearer {}", token))
+                .header("Content-Type", "application/json")
+                .timeout(Duration::from_secs(8))
+                .body(body.to_string())
+                .send()
+                .map(|r| r.status().as_u16())
+                .map_err(|e| e.to_string())
+        } else {
+            let (id, uuid) = me();
+            let mut body = body;
+            body["id"] = json!(id);
+            body["uuid"] = json!(uuid);
+            ask_sync("api/machine/session_end", body)
+                .map(|_| 200)
+                .map_err(|e| e.to_string())
+        };
+        log::info!("rkz: session with {} ended ({}), reported: {:?}", peer, kind, res);
+    });
+}
+
 // ---------------------------------------------------------------- help requests for administrators
 
 /// An administrator logged in to the program under a panel account is told when somebody presses

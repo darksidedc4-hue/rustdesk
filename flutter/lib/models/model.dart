@@ -1070,6 +1070,19 @@ class FfiModel with ChangeNotifier {
   showMsgBox(SessionID sessionId, String type, String title, String text,
       String link, bool hasRetry, OverlayDialogManager dialogManager,
       {bool? hasCancel}) async {
+    // rkz: a connection that dropped is reconnected quietly: a short note instead of the error,
+    // attempts after 1, 2, 4 and 8 seconds; the error with its countdown only if they fail
+    if (hasRetry && _reconnects <= 8) {
+      _timer?.cancel();
+      dialogManager.dismissAll();
+      dialogManager.showLoading('Связь прервалась, переподключаюсь…',
+          onCancel: closeConnection);
+      _timer = Timer(Duration(seconds: _reconnects), () {
+        reconnect(dialogManager, sessionId, false);
+      });
+      _reconnects *= 2;
+      return;
+    }
     final noteAllowed = parent.target != null &&
         allowAskForNoteAtEndOfConnection(parent.target, false) &&
         (title == "Connection Error" || type == "restarting");

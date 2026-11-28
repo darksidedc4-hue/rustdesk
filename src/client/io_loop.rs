@@ -246,6 +246,17 @@ impl<T: InvokeUiSession> Remote<T> {
                 };
                 self.handler
                     .set_connection_type(is_secured, direct, &rkz_type); // flutter -> connection_ready
+                // rkz: the record of how this connection ends starts here
+                let rkz_started = std::time::Instant::now();
+                {
+                    let mut lc = self.handler.lc.write().unwrap();
+                    lc.rkz_end = None;
+                    lc.rkz_transport = format!(
+                        "{}{}",
+                        if direct { "напрямую" } else { "через сервер" },
+                        if stream_type.is_empty() { String::new() } else { format!(", {}", stream_type) }
+                    );
+                }
                 if !is_secured
                     && !crate::common::is_direct_ip_access(&self.handler.get_id())
                     && !client::confirm_insecure_connection(&self.handler, &mut self.receiver).await
@@ -435,6 +446,19 @@ impl<T: InvokeUiSession> Remote<T> {
                     }
                 }
                 log::debug!("Exit io_loop of id={}", self.handler.get_id());
+                // rkz: the panel is told how the connection ended
+                #[cfg(windows)]
+                if self.handler.is_default() {
+                    let lc = self.handler.lc.read().unwrap();
+                    if lc.received {
+                        crate::rkz::session_end(
+                            lc.id.clone(),
+                            lc.rkz_end.clone(),
+                            lc.rkz_transport.clone(),
+                            rkz_started.elapsed().as_secs(),
+                        );
+                    }
+                }
                 // rkz: a recording ends with the session
                 #[cfg(windows)]
                 {
