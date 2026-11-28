@@ -1074,14 +1074,38 @@ class _MonitorMenu extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final child = showMonitorsToolbar
-        ? buildMultiMonitorMenu(context)
-        : Obx(() => buildMonitorMenu(context));
+    // rkz: one button instead of a button per monitor: every press shows the next monitor
+    final child = Obx(() => rkzNextMonitorButton());
     final quarterTurns = _monitorMenuQuarterTurns(edge);
     if (quarterTurns == 0) return child;
     return RotatedBox(
       quarterTurns: quarterTurns,
       child: child,
+    );
+  }
+
+  // rkz: the picture on the button is the monitors of that computer with the one shown now marked
+  Widget rkzNextMonitorButton() {
+    final pi = ffi.ffiModel.pi;
+    final count = pi.displays.length;
+    final cur = CurrentDisplayState.find(id).value;
+    final width = SimpleWrapper<double>(0);
+    final monitorsIcon =
+        globalMonitorsWidget(width, Colors.white, Colors.black38);
+    return _IconMenuButton(
+      tooltip: cur >= 0 && cur < count
+          ? 'Следующий монитор (сейчас ${cur + 1} из $count)'
+          : 'Следующий монитор',
+      icon: monitorsIcon,
+      width: width.value,
+      color: _ToolbarTheme.blueColor,
+      hoverColor: _ToolbarTheme.hoverBlueColor,
+      onPressed: () {
+        if (count < 2) return;
+        // from "all monitors" or an unknown one the round starts with the first
+        final next = cur >= 0 && cur < count ? (cur + 1) % count : 0;
+        openMonitorInTheSameTab(next, ffi, pi, updateCursorPos: false);
+      },
     );
   }
 

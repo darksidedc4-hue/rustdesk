@@ -6,7 +6,9 @@
 //! program to install) and, when somebody connects with a password this computer does not know,
 //! the one-time passes issued for it. Every few minutes it also tells the panel about this
 //! computer (who is logged in, since when it runs, the room on the system disk, the network card),
-//! which the administrator sees in the card of the computer.
+//! which the administrator sees in the card of the computer. And it keeps the work time: every half
+//! minute it notes what is going on at the computer (the person works, is away, the screen is
+//! locked, nobody is logged in, an IT session is open) and reports the seconds per person and day.
 //!
 //! The panel is reached over plain HTTP, so everything that makes this computer do something comes
 //! in a part of the answer signed with the update key, and the signature covers a random number
@@ -131,10 +133,22 @@ pub fn start() {
         tidy_shortcuts();
     });
     std::thread::spawn(|| {
+        let mut last = Instant::now();
+        loop {
+            std::thread::sleep(SAMPLE);
+            // what passed since the last note, but no more than two notes: a computer that slept
+            // does not count its sleep
+            let secs = last.elapsed().as_secs().min(2 * SAMPLE.as_secs());
+            last = Instant::now();
+            work_note(secs);
+        }
+    });
+    std::thread::spawn(|| {
         let mut last_post = Instant::now() - IDLE + Duration::from_secs(20);
         let mut last_seen = String::new();
         let mut results: Vec<Value> = Vec::new();
         let mut last_sys: Option<Instant> = None;
+        let mut last_work = Instant::now();
         loop {
             std::thread::sleep(TICK);
             let conns = crate::server::rkz_conns();
@@ -151,11 +165,18 @@ pub fn start() {
                 _ => Some(sys_info()),
             };
             let with_sys = sys.is_some();
-            match once(busy, &conns, &results, sys) {
+            // the work time goes once a minute, also while a session makes the visits frequent
+            let work_due = last_work.elapsed() >= IDLE;
+            let work = if work_due { work_unsent() } else { Vec::new() };
+            match once(busy, &conns, &results, sys, &work) {
                 Ok(todo) => {
                     last_seen = seen;
                     if with_sys {
                         last_sys = Some(Instant::now());
+                    }
+                    if work_due {
+                        work_sent(&work);
+                        last_work = Instant::now();
                     }
                     results.clear();
                     for a in todo {
@@ -176,6 +197,7 @@ fn once(
     conns: &[(String, String)],
     results: &[Value],
     sys: Option<Value>,
+    work: &[(WorkKey, WorkDay)],
 ) -> ResultType<Vec<Value>> {
     let have = Config::get_option("rkz-pw-rev");
     let n = nonce();
@@ -192,6 +214,7 @@ fn once(
             "conns": conns.iter().map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>(),
             "done": results,
             "sys": sys,
+            "work": work.iter().map(|(k, d)| work_json(k, d)).collect::<Vec<_>>(),
         }),
     )?;
     let mut todo = Vec::new();
@@ -481,6 +504,160 @@ fn download(fid: &str, to: &Path, size: u64, sha: &str) -> Result<(), String> {
             Err(e)
         }
     }
+}
+
+// ---------------------------------------------------------------- work time
+
+/// A person counts as working while the mouse or keyboard was touched within this time: reading a
+/// page or a short call does not drop out, a computer left alone stops counting after it.
+const IDLE_AFTER_MS: u32 = 5 * 60 * 1000;
+const SAMPLE: Duration = Duration::from_secs(30);
+
+/// The day by this computer's clock ("2026-11-29") and the Windows account; empty: nobody logged in.
+type WorkKey = (String, String);
+
+/// Seconds per state, in the order of WORK_STATES: works, at the computer without touching it,
+/// screen locked, nobody logged in, an IT session open. And the first and the last minute worked.
+#[derive(Clone, Default)]
+struct WorkDay {
+    secs: [u64; 5],
+    first: String,
+    last: String,
+}
+const WORK_STATES: [&str; 5] = ["a", "i", "l", "n", "r"];
+
+lazy_static::lazy_static! {
+    static ref WORK: std::sync::Mutex<std::collections::HashMap<WorkKey, WorkDay>> =
+        std::sync::Mutex::new(work_load());
+}
+
+/// What the panel has not taken yet lives in a file: a restart or a day without the network loses
+/// nothing.
+fn work_file() -> PathBuf {
+    PathBuf::from(std::env::var("ProgramData").unwrap_or_else(|_| "C:\\ProgramData".to_owned()))
+        .join("RustDesk")
+        .join("rkz-work.json")
+}
+
+fn work_json(k: &WorkKey, d: &WorkDay) -> Value {
+    let mut v = json!({"d": k.0, "u": k.1, "f": d.first, "t": d.last});
+    for (i, name) in WORK_STATES.iter().enumerate() {
+        v[*name] = json!(d.secs[i]);
+    }
+    v
+}
+
+fn work_load() -> std::collections::HashMap<WorkKey, WorkDay> {
+    let mut out = std::collections::HashMap::new();
+    let Ok(text) = std::fs::read_to_string(work_file()) else {
+        return out;
+    };
+    let Ok(Value::Array(list)) = serde_json::from_str::<Value>(&text) else {
+        return out;
+    };
+    for v in list {
+        let (Some(day), Some(user)) = (v["d"].as_str(), v["u"].as_str()) else {
+            continue;
+        };
+        let mut d = WorkDay {
+            first: v["f"].as_str().unwrap_or("").to_owned(),
+            last: v["t"].as_str().unwrap_or("").to_owned(),
+            ..Default::default()
+        };
+        for (i, name) in WORK_STATES.iter().enumerate() {
+            d.secs[i] = v[*name].as_u64().unwrap_or(0);
+        }
+        out.insert((day.to_owned(), user.to_owned()), d);
+    }
+    out
+}
+
+fn work_save(w: &std::collections::HashMap<WorkKey, WorkDay>) {
+    let path = work_file();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let list: Vec<Value> = w.iter().map(|(k, d)| work_json(k, d)).collect();
+    let part = path.with_extension("part");
+    if std::fs::write(&part, Value::Array(list).to_string()).is_ok() {
+        let _ = std::fs::rename(&part, &path);
+    }
+}
+
+/// Milliseconds since the mouse or keyboard of this session was last touched. None when Windows
+/// does not tell; then the time is not counted as work.
+fn idle_ms() -> Option<u32> {
+    use winapi::um::winuser::{GetLastInputInfo, LASTINPUTINFO};
+    let mut lii = LASTINPUTINFO {
+        cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    if unsafe { GetLastInputInfo(&mut lii) } == 0 {
+        return None;
+    }
+    Some(unsafe { windows::Win32::System::SystemInformation::GetTickCount() }.wrapping_sub(lii.dwTime))
+}
+
+/// Notes what went on at this computer during the last `secs` seconds.
+fn work_note(secs: u64) {
+    if secs == 0 {
+        return;
+    }
+    // an IT session counts by itself: its mouse and keyboard are not the person's work
+    let state = if !crate::server::rkz_conns().is_empty() {
+        4
+    } else if crate::platform::is_prelogin() {
+        3
+    } else if crate::platform::is_locked() {
+        2
+    } else {
+        match idle_ms() {
+            Some(ms) if ms < IDLE_AFTER_MS => 0,
+            _ => 1,
+        }
+    };
+    let user = if state == 3 {
+        String::new()
+    } else {
+        crate::platform::get_active_username()
+    };
+    let now = chrono::Local::now();
+    let hm = now.format("%H:%M").to_string();
+    let mut w = WORK.lock().unwrap();
+    let d = w.entry((now.format("%Y-%m-%d").to_string(), user)).or_default();
+    d.secs[state] += secs;
+    if state == 0 {
+        if d.first.is_empty() {
+            d.first = hm.clone();
+        }
+        d.last = hm;
+    }
+    work_save(&w);
+}
+
+fn work_unsent() -> Vec<(WorkKey, WorkDay)> {
+    WORK.lock()
+        .unwrap()
+        .iter()
+        .map(|(k, d)| (k.clone(), d.clone()))
+        .collect()
+}
+
+/// The panel took these. They are subtracted rather than cleared: what was noted while the answer
+/// was on its way stays for the next visit.
+fn work_sent(sent: &[(WorkKey, WorkDay)]) {
+    let mut w = WORK.lock().unwrap();
+    for (k, d) in sent {
+        if let Some(cur) = w.get_mut(k) {
+            for i in 0..WORK_STATES.len() {
+                cur.secs[i] = cur.secs[i].saturating_sub(d.secs[i]);
+            }
+            if cur.secs.iter().all(|s| *s == 0) {
+                w.remove(k);
+            }
+        }
+    }
+    work_save(&w);
 }
 
 // ---------------------------------------------------------------- one-time passes
