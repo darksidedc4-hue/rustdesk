@@ -1628,7 +1628,7 @@ fn get_after_install(
 // rkz: the name on screen: shortcuts, the Start menu folder and the line in the list of programs.
 // The folder in Program Files and the service keep the internal name, the program depends on them.
 const RKZ_START_MENU: &str =
-    "%ProgramData%\\Microsoft\\Windows\\Start Menu\\Programs\\ОКРЗ Desk";
+    "%ProgramData%\\Microsoft\\Windows\\Start Menu\\Programs\\ОРКЗ Desk";
 
 // rkz: earlier builds of ours left their own traces: a separate "rkzdesk" program with its service,
 // portable copies in user profiles, launchers on desktops, shortcuts under the old name. The
@@ -1644,7 +1644,13 @@ del /f /q "%PUBLIC%\Desktop\rkzdesk*.lnk" >nul 2>&1
 del /f /q "%PUBLIC%\Desktop\RustDesk.lnk" >nul 2>&1
 del /f /q "%PUBLIC%\Desktop\РКЗ Desk.lnk" >nul 2>&1
 if exist "%ProgramData%\Microsoft\Windows\Start Menu\Programs\РКЗ Desk" rd /s /q "%ProgramData%\Microsoft\Windows\Start Menu\Programs\РКЗ Desk"
+del /f /q "%PUBLIC%\Desktop\ОКРЗ Desk.lnk" >nul 2>&1
+if exist "%ProgramData%\Microsoft\Windows\Start Menu\Programs\ОКРЗ Desk" rd /s /q "%ProgramData%\Microsoft\Windows\Start Menu\Programs\ОКРЗ Desk"
 del /f /q "%ProgramData%\Microsoft\Windows\Start Menu\Programs\Startup\rkzdesk Tray.lnk" >nul 2>&1
+for %%n in ("Удалённый рабочий стол" "Удаленный рабочий стол") do (
+findstr /m /i /c:"RustDesk.exe" "%PUBLIC%\Desktop\%%~n.lnk" >nul 2>&1 && findstr /m /i /c:"Program Files" "%PUBLIC%\Desktop\%%~n.lnk" >nul 2>&1 && del /f /q "%PUBLIC%\Desktop\%%~n.lnk"
+for /d %%u in ("%SystemDrive%\Users\*") do findstr /m /i /c:"RustDesk.exe" "%%u\Desktop\%%~n.lnk" >nul 2>&1 && findstr /m /i /c:"Program Files" "%%u\Desktop\%%~n.lnk" >nul 2>&1 && del /f /q "%%u\Desktop\%%~n.lnk"
+)
 for /d %%u in ("%SystemDrive%\Users\*") do (
 if exist "%%u\AppData\Local\rkzdesk" rd /s /q "%%u\AppData\Local\rkzdesk"
 del /f /q "%%u\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\rkzdesk*.lnk" >nul 2>&1
@@ -1720,7 +1726,7 @@ pub fn install_me(options: &str, path: String, silent: bool, debug: bool) -> Res
     let mut shortcuts = Default::default();
     if options.contains("desktopicon") {
         shortcuts = format!(
-            "copy /Y \"{}\\{}.lnk\" \"%PUBLIC%\\Desktop\\ОКРЗ Desk.lnk\"",
+            "copy /Y \"{}\\{}.lnk\" \"%PUBLIC%\\Desktop\\ОРКЗ Desk.lnk\"",
             tmp_path,
             crate::get_app_name()
         );
@@ -1730,8 +1736,8 @@ pub fn install_me(options: &str, path: String, silent: bool, debug: bool) -> Res
         shortcuts = format!(
             "{shortcuts}
 md \"{rkz_menu}\"
-copy /Y \"{tmp_path}\\{app_name}.lnk\" \"{rkz_menu}\\ОКРЗ Desk.lnk\"
-copy /Y \"{tmp_path}\\Uninstall {app_name}.lnk\" \"{rkz_menu}\\Удалить ОКРЗ Desk.lnk\"
+copy /Y \"{tmp_path}\\{app_name}.lnk\" \"{rkz_menu}\\ОРКЗ Desk.lnk\"
+copy /Y \"{tmp_path}\\Uninstall {app_name}.lnk\" \"{rkz_menu}\\Удалить ОРКЗ Desk.lnk\"
      ",
             rkz_menu = RKZ_START_MENU
         );
@@ -1819,7 +1825,7 @@ md \"{path}\"
 {copy_exe}
 reg add {subkey} /f
 reg add {subkey} /f /v DisplayIcon /t REG_SZ /d \"{display_icon}\"
-reg add {subkey} /f /v DisplayName /t REG_SZ /d \"ОКРЗ Desk\"
+reg add {subkey} /f /v DisplayName /t REG_SZ /d \"ОРКЗ Desk\"
 reg add {subkey} /f /v DisplayVersion /t REG_SZ /d \"{version}\"
 reg add {subkey} /f /v Version /t REG_SZ /d \"{version}\"
 reg add {subkey} /f /v BuildDate /t REG_SZ /d \"{build_date}\"
@@ -1946,7 +1952,7 @@ fn get_uninstall(kill_self: bool, uninstall_printer: bool) -> ResultType<String>
     if exist \"{path}\" rd /s /q \"{path}\"
     if exist \"{start_menu}\" rd /s /q \"{start_menu}\"
     if exist \"%PUBLIC%\\Desktop\\{app_name}.lnk\" del /f /q \"%PUBLIC%\\Desktop\\{app_name}.lnk\"
-    if exist \"%PUBLIC%\\Desktop\\ОКРЗ Desk.lnk\" del /f /q \"%PUBLIC%\\Desktop\\ОКРЗ Desk.lnk\"
+    if exist \"%PUBLIC%\\Desktop\\ОРКЗ Desk.lnk\" del /f /q \"%PUBLIC%\\Desktop\\ОРКЗ Desk.lnk\"
     if exist \"{rkz_menu}\" rd /s /q \"{rkz_menu}\"
     if exist \"%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\{app_name} Tray.lnk\" del /f /q \"%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\{app_name} Tray.lnk\"
     ",
@@ -3554,16 +3560,21 @@ fn get_directory_size_kb(path: &str) -> u64 {
 // rkz: a program that got here by self-update keeps the shortcuts of its first installation.
 // The update gives them the name the installer gives. An MSI installation is left alone: its
 // shortcuts belong to the package, and the package names them.
-const RKZ_RENAME_SHORTCUTS: &str = r#"if exist "%PUBLIC%\Desktop\RustDesk.lnk" move /Y "%PUBLIC%\Desktop\RustDesk.lnk" "%PUBLIC%\Desktop\ОКРЗ Desk.lnk"
-if exist "%ProgramData%\Microsoft\Windows\Start Menu\Programs\RustDesk\RustDesk.lnk" md "%ProgramData%\Microsoft\Windows\Start Menu\Programs\ОКРЗ Desk" >nul 2>&1
-if exist "%ProgramData%\Microsoft\Windows\Start Menu\Programs\RustDesk\RustDesk.lnk" move /Y "%ProgramData%\Microsoft\Windows\Start Menu\Programs\RustDesk\RustDesk.lnk" "%ProgramData%\Microsoft\Windows\Start Menu\Programs\ОКРЗ Desk\ОКРЗ Desk.lnk"
-if exist "%ProgramData%\Microsoft\Windows\Start Menu\Programs\RustDesk\Uninstall RustDesk.lnk" move /Y "%ProgramData%\Microsoft\Windows\Start Menu\Programs\RustDesk\Uninstall RustDesk.lnk" "%ProgramData%\Microsoft\Windows\Start Menu\Programs\ОКРЗ Desk\Удалить ОКРЗ Desk.lnk"
-if exist "%ProgramData%\Microsoft\Windows\Start Menu\Programs\ОКРЗ Desk\ОКРЗ Desk.lnk" if exist "%ProgramData%\Microsoft\Windows\Start Menu\Programs\RustDesk" rd /s /q "%ProgramData%\Microsoft\Windows\Start Menu\Programs\RustDesk"
-if exist "%PUBLIC%\Desktop\РКЗ Desk.lnk" move /Y "%PUBLIC%\Desktop\РКЗ Desk.lnk" "%PUBLIC%\Desktop\ОКРЗ Desk.lnk"
-if exist "%ProgramData%\Microsoft\Windows\Start Menu\Programs\РКЗ Desk\РКЗ Desk.lnk" md "%ProgramData%\Microsoft\Windows\Start Menu\Programs\ОКРЗ Desk" >nul 2>&1
-if exist "%ProgramData%\Microsoft\Windows\Start Menu\Programs\РКЗ Desk\РКЗ Desk.lnk" move /Y "%ProgramData%\Microsoft\Windows\Start Menu\Programs\РКЗ Desk\РКЗ Desk.lnk" "%ProgramData%\Microsoft\Windows\Start Menu\Programs\ОКРЗ Desk\ОКРЗ Desk.lnk"
-if exist "%ProgramData%\Microsoft\Windows\Start Menu\Programs\РКЗ Desk\Удалить РКЗ Desk.lnk" move /Y "%ProgramData%\Microsoft\Windows\Start Menu\Programs\РКЗ Desk\Удалить РКЗ Desk.lnk" "%ProgramData%\Microsoft\Windows\Start Menu\Programs\ОКРЗ Desk\Удалить ОКРЗ Desk.lnk"
-if exist "%ProgramData%\Microsoft\Windows\Start Menu\Programs\ОКРЗ Desk\ОКРЗ Desk.lnk" if exist "%ProgramData%\Microsoft\Windows\Start Menu\Programs\РКЗ Desk" rd /s /q "%ProgramData%\Microsoft\Windows\Start Menu\Programs\РКЗ Desk""#;
+const RKZ_RENAME_SHORTCUTS: &str = r#"if exist "%PUBLIC%\Desktop\RustDesk.lnk" move /Y "%PUBLIC%\Desktop\RustDesk.lnk" "%PUBLIC%\Desktop\ОРКЗ Desk.lnk"
+if exist "%ProgramData%\Microsoft\Windows\Start Menu\Programs\RustDesk\RustDesk.lnk" md "%ProgramData%\Microsoft\Windows\Start Menu\Programs\ОРКЗ Desk" >nul 2>&1
+if exist "%ProgramData%\Microsoft\Windows\Start Menu\Programs\RustDesk\RustDesk.lnk" move /Y "%ProgramData%\Microsoft\Windows\Start Menu\Programs\RustDesk\RustDesk.lnk" "%ProgramData%\Microsoft\Windows\Start Menu\Programs\ОРКЗ Desk\ОРКЗ Desk.lnk"
+if exist "%ProgramData%\Microsoft\Windows\Start Menu\Programs\RustDesk\Uninstall RustDesk.lnk" move /Y "%ProgramData%\Microsoft\Windows\Start Menu\Programs\RustDesk\Uninstall RustDesk.lnk" "%ProgramData%\Microsoft\Windows\Start Menu\Programs\ОРКЗ Desk\Удалить ОРКЗ Desk.lnk"
+if exist "%ProgramData%\Microsoft\Windows\Start Menu\Programs\ОРКЗ Desk\ОРКЗ Desk.lnk" if exist "%ProgramData%\Microsoft\Windows\Start Menu\Programs\RustDesk" rd /s /q "%ProgramData%\Microsoft\Windows\Start Menu\Programs\RustDesk"
+if exist "%PUBLIC%\Desktop\РКЗ Desk.lnk" move /Y "%PUBLIC%\Desktop\РКЗ Desk.lnk" "%PUBLIC%\Desktop\ОРКЗ Desk.lnk"
+if exist "%ProgramData%\Microsoft\Windows\Start Menu\Programs\РКЗ Desk\РКЗ Desk.lnk" md "%ProgramData%\Microsoft\Windows\Start Menu\Programs\ОРКЗ Desk" >nul 2>&1
+if exist "%ProgramData%\Microsoft\Windows\Start Menu\Programs\РКЗ Desk\РКЗ Desk.lnk" move /Y "%ProgramData%\Microsoft\Windows\Start Menu\Programs\РКЗ Desk\РКЗ Desk.lnk" "%ProgramData%\Microsoft\Windows\Start Menu\Programs\ОРКЗ Desk\ОРКЗ Desk.lnk"
+if exist "%ProgramData%\Microsoft\Windows\Start Menu\Programs\РКЗ Desk\Удалить РКЗ Desk.lnk" move /Y "%ProgramData%\Microsoft\Windows\Start Menu\Programs\РКЗ Desk\Удалить РКЗ Desk.lnk" "%ProgramData%\Microsoft\Windows\Start Menu\Programs\ОРКЗ Desk\Удалить ОРКЗ Desk.lnk"
+if exist "%ProgramData%\Microsoft\Windows\Start Menu\Programs\ОРКЗ Desk\ОРКЗ Desk.lnk" if exist "%ProgramData%\Microsoft\Windows\Start Menu\Programs\РКЗ Desk" rd /s /q "%ProgramData%\Microsoft\Windows\Start Menu\Programs\РКЗ Desk"
+if exist "%PUBLIC%\Desktop\ОКРЗ Desk.lnk" move /Y "%PUBLIC%\Desktop\ОКРЗ Desk.lnk" "%PUBLIC%\Desktop\ОРКЗ Desk.lnk"
+if exist "%ProgramData%\Microsoft\Windows\Start Menu\Programs\ОКРЗ Desk\ОКРЗ Desk.lnk" md "%ProgramData%\Microsoft\Windows\Start Menu\Programs\ОРКЗ Desk" >nul 2>&1
+if exist "%ProgramData%\Microsoft\Windows\Start Menu\Programs\ОКРЗ Desk\ОКРЗ Desk.lnk" move /Y "%ProgramData%\Microsoft\Windows\Start Menu\Programs\ОКРЗ Desk\ОКРЗ Desk.lnk" "%ProgramData%\Microsoft\Windows\Start Menu\Programs\ОРКЗ Desk\ОРКЗ Desk.lnk"
+if exist "%ProgramData%\Microsoft\Windows\Start Menu\Programs\ОКРЗ Desk\Удалить ОКРЗ Desk.lnk" move /Y "%ProgramData%\Microsoft\Windows\Start Menu\Programs\ОКРЗ Desk\Удалить ОКРЗ Desk.lnk" "%ProgramData%\Microsoft\Windows\Start Menu\Programs\ОРКЗ Desk\Удалить ОРКЗ Desk.lnk"
+if exist "%ProgramData%\Microsoft\Windows\Start Menu\Programs\ОРКЗ Desk\ОРКЗ Desk.lnk" if exist "%ProgramData%\Microsoft\Windows\Start Menu\Programs\ОКРЗ Desk" rd /s /q "%ProgramData%\Microsoft\Windows\Start Menu\Programs\ОКРЗ Desk""#;
 
 pub fn update_me(debug: bool) -> ResultType<()> {
     let app_name = crate::get_app_name();
@@ -3729,7 +3740,7 @@ taskkill /F /IM {app_name}.exe{filter}
         app_name = app_name,
         rkz_names = if is_msi == Some(false) {
             format!(
-                "{}\nreg add {} /f /v DisplayName /t REG_SZ /d \"ОКРЗ Desk\"",
+                "{}\nreg add {} /f /v DisplayName /t REG_SZ /d \"ОРКЗ Desk\"",
                 RKZ_RENAME_SHORTCUTS, subkey
             )
         } else {

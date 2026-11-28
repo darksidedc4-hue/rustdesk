@@ -274,7 +274,7 @@ pub fn core_main() -> Option<CoreMainAction> {
                     },
                 };
                 Toast::new(Toast::POWERSHELL_APP_ID)
-                    .title("ОКРЗ Desk")
+                    .title("ОРКЗ Desk")
                     .text1(&translate(text))
                     .sound(Some(Sound::Default))
                     .duration(Duration::Short)
@@ -306,7 +306,7 @@ pub fn core_main() -> Option<CoreMainAction> {
                     }
                 };
                 Toast::new(Toast::POWERSHELL_APP_ID)
-                    .title("ОКРЗ Desk")
+                    .title("ОРКЗ Desk")
                     .text1(&text)
                     .sound(Some(Sound::Default))
                     .duration(Duration::Short)

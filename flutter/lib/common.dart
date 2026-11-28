@@ -249,11 +249,11 @@ class ColorThemeExtension extends ThemeExtension<ColorThemeExtension> {
 }
 
 // rkz: the name on screen and the address of our panel (help requests go there).
-const String kRkzAppName = 'ОКРЗ Desk';
+const String kRkzAppName = 'ОРКЗ Desk';
 const String kRkzPanelUrl = 'http://192.168.30.205:21200/';
 
 // rkz: number of our own release, shown next to the upstream version.
-const String kRkzRelease = '1.9.19';
+const String kRkzRelease = '1.9.20';
 
 class MyTheme {
   MyTheme._();

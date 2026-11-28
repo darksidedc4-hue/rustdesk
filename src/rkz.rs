@@ -68,16 +68,17 @@ async fn ask_sync(path: &str, body: Value) -> ResultType<Value> {
 // ---------------------------------------------------------------- old shortcuts
 
 /// The shortcut installations make now. Keep in step with APP in make_192.py and make_195.py.
-const SHORTCUT: &str = "ОКРЗ Desk.lnk";
+const SHORTCUT: &str = "ОРКЗ Desk.lnk";
 
 /// Shortcuts to this same program left by earlier installations. The July rollout renamed the
 /// shortcut of the MSI package, and no installer knows that name, so none removes it; upstream and
 /// our earlier builds named theirs differently.
-const OLD_SHORTCUTS: [&str; 4] = [
+const OLD_SHORTCUTS: [&str; 5] = [
     "Удалённый рабочий стол.lnk",
     "Удаленный рабочий стол.lnk",
     "RustDesk.lnk",
     "РКЗ Desk.lnk",
+    "ОКРЗ Desk.lnk",
 ];
 
 /// Whether a shortcut starts the installed program. A shortcut keeps its target as bytes in several
