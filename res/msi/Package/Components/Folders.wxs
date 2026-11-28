@@ -37,7 +37,7 @@
 		</StandardDirectory>
 
 		<StandardDirectory Id="ProgramMenuFolder">
-			<Directory Id="App.StartMenu" Name="РКЗ Desk" />
+			<Directory Id="App.StartMenu" Name="ОКРЗ Desk" />
 		</StandardDirectory>
 
 		<StandardDirectory Id="DesktopFolder" />

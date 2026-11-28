@@ -272,7 +272,7 @@ pub fn translate_locale(name: String, locale: &str) -> String {
             && !name.starts_with("upgrade_rustdesk_server_pro")
             && name != "powered_by_me"
         {
-            s = s.replace("RustDesk", "РКЗ Desk");
+            s = s.replace("RustDesk", "ОКРЗ Desk");
         }
         if !crate::is_rustdesk() {
             if s.contains("RustDesk")
