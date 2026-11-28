@@ -269,3 +269,18 @@ fn select_artifact<'a>(
 #[cfg(test)]
 #[path = "update_metadata_tests.rs"]
 mod tests;
+
+// rkz: answers of the company panel are signed with the same key as the updates. The caller puts
+// its own context in front of the message, so a panel answer can never pass for update metadata.
+#[cfg(windows)]
+pub(crate) fn rkz_verify_panel(message: &[u8], signature: &str) -> bool {
+    let Ok(signature) = decode_signature(signature) else {
+        return false;
+    };
+    init_sodiumoxide().is_ok()
+        && verify_detached(
+            &signature,
+            message,
+            &PublicKey(TRUSTED_UPDATE_KEYS[0].public_key),
+        )
+}

@@ -1065,51 +1065,12 @@ pub(crate) const RKZ_UPDATE_BASE: &str = "http://192.168.30.205:21200/upd/";
 pub(crate) const RKZ_PANEL_URL: &str = "http://192.168.30.205:21200/";
 
 pub fn rkz_agent_start() {
-    std::thread::spawn(|| loop {
-        std::thread::sleep(std::time::Duration::from_secs(60));
-        if let Err(e) = rkz_agent_once() {
-            log::debug!("rkz agent: {}", e);
-        }
-    });
-}
-
-#[tokio::main(flavor = "current_thread")]
-async fn rkz_agent_once() -> ResultType<()> {
-    let have = Config::get_option("rkz-pw-rev");
-    // A session in progress: the panel skips this computer in the update queue and comes back later.
     #[cfg(windows)]
-    let busy = !crate::updater::has_no_active_conns();
-    #[cfg(not(windows))]
-    let busy = false;
-    let body = json!({
-        "id": Config::get_id(),
-        "uuid": encode64(hbb_common::get_uuid()),
-        "rev": have,
-        "release": RKZ_RELEASE,
-        "busy": busy,
-    })
-    .to_string();
-    let text = post_request(format!("{}api/agent", RKZ_PANEL_URL), body, "").await?;
-    let v: Value = serde_json::from_str(&text)?;
-    let rev = v["rev"].as_i64().unwrap_or(0).to_string();
-    if let Some(pw) = v["password"].as_str() {
-        if !pw.is_empty() && rev != have && Config::set_permanent_password(pw) {
-            Config::set_option("rkz-pw-rev".to_owned(), rev);
-        }
-    }
-    // The panel hands a new release out computer by computer: "update" arrives when it is this
-    // computer's turn, so a release reaches everyone within minutes and never all at once.
-    #[cfg(windows)]
-    if let Some(ver) = v["update"].as_str() {
-        if !ver.is_empty() && ver != RKZ_RELEASE && !busy {
-            crate::updater::rkz_update_now();
-        }
-    }
-    Ok(())
+    crate::rkz::start();
 }
 
 // rkz: our own release line. VERSION stays the upstream one, peers use it to decide what the other side supports.
-pub(crate) const RKZ_RELEASE: &str = "1.9.12";
+pub(crate) const RKZ_RELEASE: &str = "1.9.13";
 
 pub fn check_software_update() {
     // rkz: no "new version" card in the window, the service updates silently.

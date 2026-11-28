@@ -149,7 +149,15 @@ class _PeerCardState extends State<_PeerCard>
                         peer.alias.isEmpty ? formatID(peer.id) : peer.alias,
                         const TextStyle(
                             fontSize: 14, fontWeight: FontWeight.w600)),
-                    if (_showNote(peer))
+                    // rkz: somebody is connected to this computer right now
+                    if (rkzBusy.containsKey(peer.id))
+                      line(
+                          (rkzBusy[peer.id] ?? '').isEmpty
+                              ? 'идёт сеанс'
+                              : 'занят: ${rkzBusy[peer.id]}',
+                          const TextStyle(
+                              fontSize: 12, color: Color(0xFFD9A441)))
+                    else if (_showNote(peer))
                       line(peer.note, TextStyle(fontSize: 12, color: dim)),
                   ],
                 ),

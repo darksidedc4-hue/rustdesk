@@ -658,6 +658,30 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
           actionId: kShortcutActionInsertLock),
     );
   }
+  // rkz: quick actions for typical troubles. The task manager is a key combination; the other
+  // two are run by the service on that computer, which takes them from the panel.
+  if (isDefaultConn &&
+      !ffiModel.viewOnly &&
+      ffiModel.keyboard &&
+      pi.platform == kPeerPlatformWindows) {
+    v.add(TTextMenu(
+        child: const Text('Диспетчер задач'),
+        onPressed: () => bind.sessionInputKey(
+            sessionId: sessionId,
+            name: 'VK_ESCAPE',
+            down: false,
+            press: true,
+            alt: false,
+            ctrl: true,
+            shift: true,
+            command: false)));
+    v.add(TTextMenu(
+        child: const Text('Перезапустить проводник'),
+        onPressed: () => rkzQuickAction(id, 'explorer', 'Проводник')));
+    v.add(TTextMenu(
+        child: const Text('Очистить очередь печати'),
+        onPressed: () => rkzQuickAction(id, 'spooler', 'Очередь печати')));
+  }
   // blockUserInput
   if (isDefaultConn &&
       ffi.ffiModel.keyboard &&

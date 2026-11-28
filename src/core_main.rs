@@ -155,7 +155,12 @@ pub fn core_main() -> Option<CoreMainAction> {
         flutter_args.retain(|arg| arg != "--install");
     }
     if args.len() > 0 {
-        if args[0] == "--version" {
+        if args[0] == "--rkz-selftest" {
+            // rkz: checks the signed channel to the panel, see rkz.rs
+            #[cfg(windows)]
+            crate::rkz::selftest(&args);
+            return None;
+        } else if args[0] == "--version" {
             println!("{}", crate::VERSION);
             return None;
         } else if args[0] == "--build-date" {

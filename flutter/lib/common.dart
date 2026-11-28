@@ -12,6 +12,9 @@ import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/desktop/widgets/refresh_wrapper.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/main.dart';
+import 'package:flutter_hbb/rkz_panel.dart';
+// rkz: seen by every file that imports common.dart
+export 'package:flutter_hbb/rkz_panel.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/peer_tab_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -250,7 +253,7 @@ const String kRkzAppName = 'РКЗ Desk';
 const String kRkzPanelUrl = 'http://192.168.30.205:21200/';
 
 // rkz: number of our own release, shown next to the upstream version.
-const String kRkzRelease = '1.9.12';
+const String kRkzRelease = '1.9.13';
 
 class MyTheme {
   MyTheme._();
@@ -2656,6 +2659,19 @@ connect(BuildContext context, String id,
     bool? isSharedPassword,
     String loginMethod = ''}) async {
   if (id == '') return;
+  // rkz: under an account the panel is asked for a one-time pass first, so the admin needs no
+  // password of the computer. No pass (not logged in, another enterprise, an older release there):
+  // everything goes as before and the password is asked.
+  if (isDesktop &&
+      desktopType == DesktopType.main &&
+      password == null &&
+      connToken == null) {
+    final pass = await rkzPass(id);
+    if (pass != null) {
+      password = pass;
+      isSharedPassword = true;
+    }
+  }
   if (!isDesktop || desktopType == DesktopType.main) {
     try {
       if (Get.isRegistered<IDTextEditingController>()) {

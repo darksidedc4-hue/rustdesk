@@ -3077,7 +3077,10 @@ impl Connection {
                 if !res {
                     return true;
                 }
-                if !self.validate_password(allow_logon_screen_password) {
+                // rkz: a password this computer does not know may be a one-time pass from the panel
+                if !(self.validate_password(allow_logon_screen_password)
+                    || self.rkz_pass_ok().await)
+                {
                     self.update_failure_with_scope(failure, false, 0, FailureScope::Default);
                     self.check_update_temporary_password(false);
                     self.send_login_error(crate::client::LOGIN_MSG_PASSWORD_WRONG)
@@ -7899,5 +7902,44 @@ mod test {
         // is all three fields, and either of those is someone else's screen to lock.
         assert!(!replaced_by(&conn(3, remote, key(8, "peer")), 2, &mine));
         assert!(!replaced_by(&conn(3, remote, key(7, "other")), 2, &mine));
+    }
+}
+
+// rkz: who is connected to this computer now, for "busy" in the panel and in the list of computers.
+pub fn rkz_conns() -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for c in AUTHED_CONNS.lock().unwrap().iter() {
+        let one = (c.session_key.peer_id.clone(), c.session_key.name.clone());
+        if !out.contains(&one) {
+            out.push(one);
+        }
+    }
+    out
+}
+
+impl Connection {
+    // rkz: an admin connects with a one-time pass the panel issued for this computer a moment ago.
+    // The panel is asked only after the usual password did not fit, and its answer is signed.
+    async fn rkz_pass_ok(&mut self) -> bool {
+        #[cfg(windows)]
+        {
+            let Ok(list) = hbb_common::tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                crate::rkz::passes(),
+            )
+            .await
+            else {
+                return false;
+            };
+            for (n, token, by) in list {
+                if self.validate_password_plain(&token) {
+                    log::info!("rkz: one-time pass of {} accepted", by);
+                    self.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::PermanentPassword);
+                    hbb_common::tokio::spawn(crate::rkz::pass_used(n));
+                    return true;
+                }
+            }
+        }
+        false
     }
 }

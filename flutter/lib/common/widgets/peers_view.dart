@@ -165,6 +165,7 @@ class _PeersViewState extends State<_PeersView>
   var _lastQueryTime = DateTime.now();
   var _lastWindowRestoreTime = DateTime.now();
   var _queryCount = 0;
+  var _rkzBusyAt = DateTime.fromMillisecondsSinceEpoch(0);
   var _exit = false;
   bool _isActive = true;
 
@@ -385,6 +386,12 @@ class _PeersViewState extends State<_PeersView>
       }
       while (!_exit) {
         final now = DateTime.now();
+        // rkz: who is connected to which computer; asked while the list is in an active window
+        if (_isActive &&
+            now.difference(_rkzBusyAt) > const Duration(seconds: 10)) {
+          _rkzBusyAt = now;
+          rkzRefreshBusy();
+        }
         if (!setEquals(_curPeers, _lastQueryPeers)) {
           if (now.difference(_lastChangeTime) > const Duration(seconds: 1)) {
             _queryOnlines(false);

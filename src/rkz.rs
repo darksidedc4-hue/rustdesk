@@ -1,0 +1,387 @@
+//! rkz: what the company panel does through the service on this computer.
+//!
+//! The service goes to the panel on its own, once a minute, and every few seconds while a session
+//! is open or a result waits to be reported. It names its ID and machine id and takes what was
+//! assigned to it: a new permanent password, actions to run (reboot, a file for the desktop, a
+//! program to install) and, when somebody connects with a password this computer does not know,
+//! the one-time passes issued for it.
+//!
+//! The panel is reached over plain HTTP, so everything that makes this computer do something comes
+//! in a part of the answer signed with the update key, and the signature covers a random number
+//! from the request: nobody on the network can answer instead of the panel or replay an old answer.
+
+use crate::common::{encode64, post_request, RKZ_PANEL_URL, RKZ_RELEASE};
+use hbb_common::{
+    base64::{engine::general_purpose::STANDARD, Engine as _},
+    config::Config,
+    log, tokio, ResultType,
+};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    io::{Read, Write},
+    os::windows::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+
+const CONTEXT: &[u8] = b"rkz panel v1\n";
+const TICK: Duration = Duration::from_secs(5);
+const IDLE: Duration = Duration::from_secs(60);
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn nonce() -> String {
+    hex::encode(hbb_common::rand::random::<[u8; 16]>())
+}
+
+fn me() -> (String, String) {
+    (Config::get_id(), encode64(hbb_common::get_uuid()))
+}
+
+/// The signed part of an answer, or None when the signature does not fit this request.
+fn open_signed(answer: &Value, nonce: &str) -> Option<Value> {
+    let raw = STANDARD.decode(answer["signed"].as_str()?).ok()?;
+    let mut msg = CONTEXT.to_vec();
+    msg.extend_from_slice(nonce.as_bytes());
+    msg.push(b'\n');
+    msg.extend_from_slice(Config::get_id().as_bytes());
+    msg.push(b'\n');
+    msg.extend_from_slice(&raw);
+    if !crate::update_metadata::rkz_verify_panel(&msg, answer["sig"].as_str()?) {
+        log::warn!("rkz: panel answer with a wrong signature is ignored");
+        return None;
+    }
+    serde_json::from_slice(&raw).ok()
+}
+
+async fn ask(path: &str, body: Value) -> ResultType<Value> {
+    let text = post_request(format!("{}{}", RKZ_PANEL_URL, path), body.to_string(), "").await?;
+    Ok(serde_json::from_str(&text)?)
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn ask_sync(path: &str, body: Value) -> ResultType<Value> {
+    ask(path, body).await
+}
+
+// ---------------------------------------------------------------- the service loop
+
+pub fn start() {
+    std::thread::spawn(|| {
+        let mut last_post = Instant::now() - IDLE + Duration::from_secs(20);
+        let mut last_seen = String::new();
+        let mut results: Vec<Value> = Vec::new();
+        loop {
+            std::thread::sleep(TICK);
+            let conns = crate::server::rkz_conns();
+            let busy = !conns.is_empty() || !crate::updater::has_no_active_conns();
+            let seen = format!("{:?}", conns);
+            // Often while somebody is connected (quick actions of the session come this way) or a
+            // result waits; right away when a session starts or ends; otherwise once a minute.
+            if !(busy || !results.is_empty() || seen != last_seen || last_post.elapsed() >= IDLE) {
+                continue;
+            }
+            last_post = Instant::now();
+            match once(busy, &conns, &results) {
+                Ok(todo) => {
+                    last_seen = seen;
+                    results.clear();
+                    for a in todo {
+                        if let Some(r) = run_action(&a) {
+                            results.push(r);
+                        }
+                    }
+                }
+                Err(e) => log::debug!("rkz agent: {}", e),
+            }
+        }
+    });
+}
+
+/// One visit to the panel. Returns the actions to run.
+fn once(busy: bool, conns: &[(String, String)], results: &[Value]) -> ResultType<Vec<Value>> {
+    let have = Config::get_option("rkz-pw-rev");
+    let n = nonce();
+    let (id, uuid) = me();
+    let answer = ask_sync(
+        "api/agent",
+        json!({
+            "id": id,
+            "uuid": uuid,
+            "rev": have,
+            "release": RKZ_RELEASE,
+            "busy": busy,
+            "nonce": n,
+            "conns": conns.iter().map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>(),
+            "done": results,
+        }),
+    )?;
+    let mut todo = Vec::new();
+    if let Some(signed) = open_signed(&answer, &n) {
+        if let Some(pw) = signed["password"].as_str() {
+            let rev = signed["rev"].as_i64().unwrap_or(0).to_string();
+            if !pw.is_empty() && rev != have && Config::set_permanent_password(pw) {
+                Config::set_option("rkz-pw-rev".to_owned(), rev);
+            }
+        }
+        if let Some(list) = signed["actions"].as_array() {
+            todo = list.clone();
+        }
+    }
+    // The panel hands a new release out computer by computer: "update" arrives when it is this
+    // computer's turn. It needs no signature here, the update itself is checked against the key.
+    if let Some(ver) = answer["update"].as_str() {
+        if !ver.is_empty() && ver != RKZ_RELEASE && !busy {
+            crate::updater::rkz_update_now();
+        }
+    }
+    Ok(todo)
+}
+
+// ---------------------------------------------------------------- actions
+
+fn run_action(a: &Value) -> Option<Value> {
+    let id = a["id"].as_i64()?;
+    // At most once: the number is remembered before the action starts, so an answer lost on the
+    // way (a reboot) never makes this computer do the same thing twice.
+    let last: i64 = Config::get_option("rkz-action-last").parse().unwrap_or(0);
+    if id <= last {
+        return None;
+    }
+    Config::set_option("rkz-action-last".to_owned(), id.to_string());
+    let kind = a["kind"].as_str().unwrap_or("");
+    log::info!("rkz: action {} {}", id, kind);
+    let res = match kind {
+        "reboot" => run(
+            "shutdown",
+            &[
+                "/r",
+                "/t",
+                "60",
+                "/c",
+                "Компьютер будет перезагружен администратором через минуту. Сохраните работу.",
+            ],
+            Duration::from_secs(20),
+        )
+        .map(|_| "перезагрузка через минуту".to_owned()),
+        // Stopped this way the shell comes back on its own; the check tells whether it did.
+        "explorer" => run(
+            "powershell",
+            &[
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Stop-Process -Name explorer -Force; Start-Sleep -Seconds 4; if (Get-Process explorer -ErrorAction SilentlyContinue) { exit 0 } else { exit 3 }",
+            ],
+            Duration::from_secs(40),
+        )
+        .map(|_| "проводник перезапущен".to_owned()),
+        "spooler" => run(
+            "cmd",
+            &[
+                "/c",
+                "net stop spooler /y & del /q /f %systemroot%\\System32\\spool\\PRINTERS\\*.* & net start spooler",
+            ],
+            Duration::from_secs(90),
+        )
+        .map(|_| "очередь печати очищена".to_owned()),
+        "file" => file_action(&a["arg"], false),
+        "install" => file_action(&a["arg"], true),
+        _ => Err("этот выпуск программы такого действия не знает".to_owned()),
+    };
+    Some(json!({"id": id, "ok": res.is_ok(), "out": res.unwrap_or_else(|e| e)}))
+}
+
+fn run(program: &str, args: &[&str], limit: Duration) -> Result<i32, String> {
+    let mut child = Command::new(program)
+        .args(args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("не запустилось: {}", e))?;
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let code = status.code().unwrap_or(-1);
+                // 3010: an installer finished and asks for a reboot
+                return if status.success() || code == 3010 {
+                    Ok(code)
+                } else {
+                    Err(format!("завершилось с кодом {}", code))
+                };
+            }
+            Ok(None) => {}
+            Err(e) => return Err(e.to_string()),
+        }
+        if started.elapsed() > limit {
+            let _ = child.kill();
+            return Err("не завершилось вовремя и остановлено".to_owned());
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+fn file_action(arg: &Value, install: bool) -> Result<String, String> {
+    let name = arg["name"].as_str().unwrap_or("");
+    let fid = arg["fid"].as_str().unwrap_or("");
+    let sha = arg["sha256"].as_str().unwrap_or("");
+    let size = arg["size"].as_u64().unwrap_or(0);
+    // the name becomes a file name here, nothing in it may lead out of the folder
+    if name.is_empty()
+        || name.contains(|c: char| "\\/:*?\"<>|".contains(c) || c.is_control())
+        || name.starts_with('.')
+        || fid.is_empty()
+        || !fid.chars().all(|c| c.is_ascii_hexdigit())
+        || size == 0
+    {
+        return Err("неверное описание файла".to_owned());
+    }
+    if !install {
+        let desktop = PathBuf::from(std::env::var("PUBLIC").unwrap_or_else(|_| "C:\\Users\\Public".to_owned()))
+            .join("Desktop");
+        download(fid, &desktop.join(name), size, sha)?;
+        return Ok("файл на рабочем столе".to_owned());
+    }
+    let dir = PathBuf::from(std::env::var("ProgramData").unwrap_or_else(|_| "C:\\ProgramData".to_owned()))
+        .join("RustDesk")
+        .join("rkz-files")
+        .join(fid);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(name);
+    let res = download(fid, &path, size, sha).and_then(|_| {
+        let extra: Vec<&str> = arg["args"].as_str().unwrap_or("").split_whitespace().collect();
+        let limit = Duration::from_secs(20 * 60);
+        let p = path.to_string_lossy().to_string();
+        let code = if name.to_lowercase().ends_with(".msi") {
+            let mut all = vec!["/i", p.as_str(), "/qn", "/norestart"];
+            all.extend(extra);
+            run("msiexec", &all, limit)?
+        } else {
+            run(&p, &extra, limit)?
+        };
+        Ok(if code == 3010 {
+            "установлено, нужна перезагрузка".to_owned()
+        } else {
+            "установлено".to_owned()
+        })
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+    res
+}
+
+/// Takes the file from the panel and keeps it only when size and checksum are the ones named in
+/// the signed action.
+fn download(fid: &str, to: &Path, size: u64, sha: &str) -> Result<(), String> {
+    let url = format!("{}api/agent/file", RKZ_PANEL_URL);
+    let (id, uuid) = me();
+    let resp = crate::hbbs_http::create_http_client_with_url(&url)
+        .post(&url)
+        .header("Content-Type", "application/json")
+        .body(json!({"id": id, "uuid": uuid, "fid": fid}).to_string())
+        .send()
+        .map_err(|e| format!("файл не получен: {}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!("файл не получен: сервер ответил {}", resp.status().as_u16()));
+    }
+    let mut resp = resp.take(size.saturating_add(1));
+    let part = to.with_extension("rkzpart");
+    let res = (|| -> Result<(), String> {
+        let mut f = std::fs::File::create(&part).map_err(|e| e.to_string())?;
+        let mut hasher = Sha256::new();
+        let mut buf = vec![0u8; 256 * 1024];
+        let mut total = 0u64;
+        loop {
+            let n = resp.read(&mut buf).map_err(|e| e.to_string())?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            f.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+            total += n as u64;
+        }
+        if total != size || !hex::encode(hasher.finalize()).eq_ignore_ascii_case(sha) {
+            return Err("файл повреждён при передаче".to_owned());
+        }
+        Ok(())
+    })();
+    match res {
+        Ok(()) => std::fs::rename(&part, to).map_err(|e| e.to_string()),
+        Err(e) => {
+            let _ = std::fs::remove_file(&part);
+            Err(e)
+        }
+    }
+}
+
+// ---------------------------------------------------------------- one-time passes
+
+/// Passes the panel issued for this computer within the last minute: (number, value, whose).
+pub async fn passes() -> Vec<(i64, String, String)> {
+    let n = nonce();
+    let (id, uuid) = me();
+    let Ok(answer) = ask("api/agent/pass", json!({"id": id, "uuid": uuid, "nonce": n})).await else {
+        return Vec::new();
+    };
+    let Some(signed) = open_signed(&answer, &n) else {
+        return Vec::new();
+    };
+    signed["passes"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .filter_map(|p| {
+                    Some((
+                        p["n"].as_i64()?,
+                        p["t"].as_str()?.to_owned(),
+                        p["by"].as_str().unwrap_or("").to_owned(),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Tells the panel the pass was used: it stops working and the entry goes to the journal.
+pub async fn pass_used(n: i64) {
+    let (id, uuid) = me();
+    let _ = ask("api/agent/pass", json!({"id": id, "uuid": uuid, "used": n})).await;
+}
+
+/// `--rkz-selftest [pass]`: checks the signed channel to the panel from this computer and writes
+/// what it saw to %TEMP%\rkz-selftest.txt. Pass values are never written, only whether the one
+/// given on the command line is among them.
+#[tokio::main(flavor = "current_thread")]
+pub async fn selftest(args: &[String]) {
+    let n = nonce();
+    let (id, uuid) = me();
+    let mut out = format!("id {}\n", id);
+    match ask("api/agent/pass", json!({"id": id, "uuid": uuid, "nonce": n})).await {
+        Err(e) => out += &format!("panel: no answer: {}\n", e),
+        Ok(answer) => {
+            out += &format!("panel: answered, signed part present: {}\n", answer["signed"].is_string());
+            out += &format!("signature for another request rejected: {}\n", open_signed(&answer, &nonce()).is_none());
+            match open_signed(&answer, &n) {
+                None => out += "signature: WRONG\n",
+                Some(signed) => {
+                    out += "signature: ok\n";
+                    let list = signed["passes"].as_array().cloned().unwrap_or_default();
+                    out += &format!("passes for this computer: {}\n", list.len());
+                    if let Some(want) = args.get(1) {
+                        let hit = list.iter().find(|p| p["t"].as_str() == Some(want.as_str()));
+                        out += &format!(
+                            "given pass known: {}{}\n",
+                            hit.is_some(),
+                            hit.map(|p| format!(", issued to {}", p["by"].as_str().unwrap_or("")))
+                                .unwrap_or_default()
+                        );
+                    }
+                }
+            }
+        }
+    }
+    let _ = std::fs::write(std::env::temp_dir().join("rkz-selftest.txt"), out);
+}
