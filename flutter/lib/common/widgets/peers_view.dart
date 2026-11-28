@@ -166,6 +166,7 @@ class _PeersViewState extends State<_PeersView>
   var _lastWindowRestoreTime = DateTime.now();
   var _queryCount = 0;
   var _rkzBusyAt = DateTime.fromMillisecondsSinceEpoch(0);
+  var _rkzAbAt = DateTime.now();
   var _exit = false;
   bool _isActive = true;
 
@@ -386,11 +387,18 @@ class _PeersViewState extends State<_PeersView>
       }
       while (!_exit) {
         final now = DateTime.now();
-        // rkz: who is connected to which computer; asked while the list is in an active window
-        if (_isActive &&
-            now.difference(_rkzBusyAt) > const Duration(seconds: 10)) {
+        // rkz: who is connected to which computer, when each was online, which program it runs;
+        // asked in a window that is not in front too, only less often. The records themselves are
+        // read again every two minutes, so a computer added or renamed in the panel shows up.
+        if (now.difference(_rkzBusyAt) >
+            Duration(seconds: _isActive ? 10 : 30)) {
           _rkzBusyAt = now;
           rkzRefreshBusy();
+          rkzRefreshInfo();
+        }
+        if (now.difference(_rkzAbAt) > const Duration(minutes: 2)) {
+          _rkzAbAt = now;
+          gFFI.abModel.pullAb(force: ForcePullAb.current, quiet: true);
         }
         if (!setEquals(_curPeers, _lastQueryPeers)) {
           if (now.difference(_lastChangeTime) > const Duration(seconds: 1)) {
@@ -401,9 +409,12 @@ class _PeersViewState extends State<_PeersView>
               isWeb && !(stateGlobal.isWebVisible && stateGlobal.isInMainPage);
           final skipIfMobile =
               (isAndroid || isIOS) && !stateGlobal.isInMainPage;
-          final skipIfNotActive = skipIfIsWeb || skipIfMobile || !_isActive;
+          // rkz: "online" stays fresh in a window that is not in front too, only less often
+          final skipIfNotActive = skipIfIsWeb || skipIfMobile;
+          final interval =
+              _isActive ? _queryInterval : const Duration(seconds: 20);
           if (!skipIfNotActive && (_queryCount < _maxQueryCount || !p)) {
-            if (now.difference(_lastQueryTime) >= _queryInterval) {
+            if (now.difference(_lastQueryTime) >= interval) {
               final ids = _rkzQueryIds();
               if (ids.isNotEmpty) {
                 bind.queryOnlines(ids: ids);

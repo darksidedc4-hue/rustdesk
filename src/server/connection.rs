@@ -3079,13 +3079,21 @@ impl Connection {
                 }
                 // rkz: this computer is entered only with a one-time pass from the panel. No password
                 // is accepted, the permanent one included.
-                if !self.rkz_pass_ok().await {
+                let rkz_who = self.rkz_pass_ok().await;
+                if rkz_who.is_none() {
                     self.update_failure_with_scope(failure, false, 0, FailureScope::Default);
                     self.check_update_temporary_password(false);
                     self.send_login_error(crate::client::LOGIN_MSG_PASSWORD_WRONG)
                         .await;
                     self.try_start_cm(lr.my_id, lr.my_name, false);
                 } else {
+                    // rkz: the person at this computer sees who came in by the panel's name of the
+                    // administrator's computer, not by the Windows account the administrator sits under
+                    let mut name = lr.my_name;
+                    if let Some(who) = rkz_who.filter(|w| !w.is_empty()) {
+                        self.lr.my_name = who.clone();
+                        name = who;
+                    }
                     self.update_failure_with_scope(failure, true, 0, FailureScope::Default);
                     if !self.begin_trusted_device().await {
                         return false;
@@ -3093,7 +3101,7 @@ impl Connection {
                     if !self.send_logon_response_and_keep_alive().await {
                         return false;
                     }
-                    self.try_start_cm(lr.my_id, lr.my_name, self.authorized);
+                    self.try_start_cm(lr.my_id, name, self.authorized);
                 }
             }
         } else if let Some(message::Union::Auth2fa(tfa)) = msg.union {
@@ -4796,15 +4804,10 @@ impl Connection {
                 self.send(make_msg("idd_not_support_under_win10_2004_tip".to_string()))
                     .await;
             } else {
-                if let Err(e) = virtual_display_manager::plug_in_monitor(t.display as _, Vec::new())
-                {
-                    log::error!("Failed to plug in virtual display: {}", e);
-                    self.send(make_msg(format!(
-                        "Failed to plug in virtual display: {}",
-                        e
-                    )))
-                    .await;
-                }
+                // rkz: switching a display on may install its driver first. That takes a while, and
+                // where the driver is broken it fails after most of a minute; the session used to stand
+                // still all that time and drop. Now it happens beside the session.
+                rkz_plug_in_virtual_display(t.display as _, self.inner.clone());
             }
         } else {
             if let Err(e) = virtual_display_manager::plug_out_monitor(t.display, false, true) {
@@ -7914,10 +7917,67 @@ pub fn rkz_conns() -> Vec<(String, String)> {
     out
 }
 
+// rkz: requests to switch a virtual display on, waiting their turn, and whether one is being handled.
+#[cfg(windows)]
+lazy_static::lazy_static! {
+    static ref RKZ_PLUG_QUEUE: std::sync::Mutex<(bool, std::collections::VecDeque<(u32, ConnInner)>)> =
+        Default::default();
+}
+
+/// Switches a virtual display on outside the session loop, one request after another. After a
+/// failure the requests still waiting are dropped: the same driver would fail them the same way.
+#[cfg(windows)]
+fn rkz_plug_in_virtual_display(display: u32, inner: ConnInner) {
+    {
+        let mut q = RKZ_PLUG_QUEUE.lock().unwrap();
+        q.1.push_back((display, inner));
+        if q.0 {
+            return;
+        }
+        q.0 = true;
+    }
+    std::thread::spawn(|| loop {
+        let (display, mut inner) = {
+            let mut q = RKZ_PLUG_QUEUE.lock().unwrap();
+            match q.1.pop_front() {
+                Some(next) => next,
+                None => {
+                    q.0 = false;
+                    return;
+                }
+            }
+        };
+        if let Err(e) = virtual_display_manager::plug_in_monitor(display, Vec::new()) {
+            log::error!("Failed to plug in virtual display: {}", e);
+            let dropped: Vec<_> = RKZ_PLUG_QUEUE.lock().unwrap().1.drain(..).collect();
+            let mut told = vec![inner.id];
+            let tell = |inner: &mut ConnInner| {
+                let mut msg_out = Message::new();
+                msg_out.set_message_box(MessageBox {
+                    msgtype: "nook-nocancel-hasclose".to_owned(),
+                    title: "Virtual display".to_owned(),
+                    text: format!("Failed to plug in virtual display: {}", e),
+                    link: "".to_owned(),
+                    ..Default::default()
+                });
+                inner.send(Arc::new(msg_out));
+            };
+            tell(&mut inner);
+            for (_, mut other) in dropped {
+                if !told.contains(&other.id) {
+                    told.push(other.id);
+                    tell(&mut other);
+                }
+            }
+        }
+    });
+}
+
 impl Connection {
     // rkz: an admin connects with a one-time pass the panel issued for this computer a moment ago.
-    // The panel's answer is signed.
-    async fn rkz_pass_ok(&mut self) -> bool {
+    // The panel's answer is signed. Some(name to show the person here) when a pass fits; the name
+    // is empty when the panel does not know the administrator's computer.
+    async fn rkz_pass_ok(&mut self) -> Option<String> {
         #[cfg(windows)]
         {
             let Ok(list) = hbb_common::tokio::time::timeout(
@@ -7926,17 +7986,17 @@ impl Connection {
             )
             .await
             else {
-                return false;
+                return None;
             };
-            for (n, token, by) in list {
+            for (n, token, by, who) in list {
                 if self.validate_password_plain(&token) {
                     log::info!("rkz: one-time pass of {} accepted", by);
                     self.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::PermanentPassword);
                     hbb_common::tokio::spawn(crate::rkz::pass_used(n));
-                    return true;
+                    return Some(who);
                 }
             }
         }
-        false
+        None
     }
 }

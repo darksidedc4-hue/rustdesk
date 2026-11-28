@@ -149,16 +149,10 @@ class _PeerCardState extends State<_PeerCard>
                         peer.alias.isEmpty ? formatID(peer.id) : peer.alias,
                         const TextStyle(
                             fontSize: 14, fontWeight: FontWeight.w600)),
-                    // rkz: somebody is connected to this computer right now
-                    if (rkzBusy.containsKey(peer.id))
-                      line(
-                          (rkzBusy[peer.id] ?? '').isEmpty
-                              ? 'идёт сеанс'
-                              : 'занят: ${rkzBusy[peer.id]}',
-                          const TextStyle(
-                              fontSize: 12, color: Color(0xFFD9A441)))
-                    else if (_showNote(peer))
-                      line(peer.note, TextStyle(fontSize: 12, color: dim)),
+                    // rkz: who is connected, or when a computer that is off was online; a program
+                    // that did not update; the note
+                    rkzRowNote(peer.id, peer.online,
+                        _showNote(peer) ? peer.note : '', dim),
                   ],
                 ),
                 user: Column(
@@ -1243,6 +1237,12 @@ class AddressBookPeerCard extends BasePeerCard {
   Future<List<MenuEntryBase<String>>> _buildMenuItems(
       BuildContext context) async {
     final menuItems = await _buildConnectionMenuItems(context);
+    // rkz: a computer that is off is switched on first; the card tells what is known about it
+    if (!peer.online && (rkzInfo[peer.id]?.wake ?? false)) {
+      menuItems.insert(0, _rkzMenuAction('Включить', () => rkzWake(peer.id)));
+    }
+    menuItems.add(
+        _rkzMenuAction('Сведения о компьютере', () => rkzShowCard(peer.id)));
     menuItems.add(MenuEntryDivider());
     if (isWindows) {
       menuItems.add(_createShortCutAction(peer.id));
@@ -1275,6 +1275,15 @@ class AddressBookPeerCard extends BasePeerCard {
       menuItems.add(_removeAction(peer.id));
     }
     return menuItems;
+  }
+
+  MenuEntryBase<String> _rkzMenuAction(String title, VoidCallback proc) {
+    return MenuEntryButton<String>(
+      childBuilder: (TextStyle? style) => Text(title, style: style),
+      proc: proc,
+      padding: menuPadding,
+      dismissOnClicked: true,
+    );
   }
 
   // address book does not need to update

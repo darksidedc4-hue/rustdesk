@@ -2535,7 +2535,23 @@ impl<T: InvokeUiSession> Remote<T> {
                     }
                     _ => {}
                 },
-                Some(message::Union::MessageBox(msgbox)) => {
+                Some(message::Union::MessageBox(mut msgbox)) => {
+                    // rkz: that computer could not switch a virtual display on. The choice is
+                    // forgotten: otherwise every next connection would ask again and wait for the same
+                    // failure.
+                    const RKZ_VD_FAILED: &str = "Failed to plug in virtual display: ";
+                    if msgbox.title == "Virtual display" && msgbox.text.starts_with(RKZ_VD_FAILED) {
+                        let why = msgbox.text[RKZ_VD_FAILED.len()..].to_owned();
+                        self.handler
+                            .lc
+                            .write()
+                            .unwrap()
+                            .set_option("virtual-display".to_owned(), "".to_owned());
+                        msgbox.text = format!(
+                            "Виртуальный дисплей на том компьютере не включился (его драйвер там не работает: {}). Программа это запомнила и при следующих подключениях включать его не будет.",
+                            why
+                        );
+                    }
                     let mut link = msgbox.link;
                     if let Some(v) = config::HELPER_URL.get(&link as &str) {
                         link = v.to_string();

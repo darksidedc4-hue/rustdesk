@@ -4,7 +4,9 @@
 //! is open or a result waits to be reported. It names its ID and machine id and takes what was
 //! assigned to it: a new permanent password, actions to run (reboot, a file for the desktop, a
 //! program to install) and, when somebody connects with a password this computer does not know,
-//! the one-time passes issued for it.
+//! the one-time passes issued for it. Every few minutes it also tells the panel about this
+//! computer (who is logged in, since when it runs, the room on the system disk, the network card),
+//! which the administrator sees in the card of the computer.
 //!
 //! The panel is reached over plain HTTP, so everything that makes this computer do something comes
 //! in a part of the answer signed with the update key, and the signature covers a random number
@@ -29,6 +31,7 @@ use std::{
 const CONTEXT: &[u8] = b"rkz panel v1\n";
 const TICK: Duration = Duration::from_secs(5);
 const IDLE: Duration = Duration::from_secs(60);
+const SYS_EVERY: Duration = Duration::from_secs(10 * 60);
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 fn nonce() -> String {
@@ -131,6 +134,7 @@ pub fn start() {
         let mut last_post = Instant::now() - IDLE + Duration::from_secs(20);
         let mut last_seen = String::new();
         let mut results: Vec<Value> = Vec::new();
+        let mut last_sys: Option<Instant> = None;
         loop {
             std::thread::sleep(TICK);
             let conns = crate::server::rkz_conns();
@@ -142,9 +146,17 @@ pub fn start() {
                 continue;
             }
             last_post = Instant::now();
-            match once(busy, &conns, &results) {
+            let sys = match last_sys {
+                Some(t) if t.elapsed() < SYS_EVERY => None,
+                _ => Some(sys_info()),
+            };
+            let with_sys = sys.is_some();
+            match once(busy, &conns, &results, sys) {
                 Ok(todo) => {
                     last_seen = seen;
+                    if with_sys {
+                        last_sys = Some(Instant::now());
+                    }
                     results.clear();
                     for a in todo {
                         if let Some(r) = run_action(&a) {
@@ -159,7 +171,12 @@ pub fn start() {
 }
 
 /// One visit to the panel. Returns the actions to run.
-fn once(busy: bool, conns: &[(String, String)], results: &[Value]) -> ResultType<Vec<Value>> {
+fn once(
+    busy: bool,
+    conns: &[(String, String)],
+    results: &[Value],
+    sys: Option<Value>,
+) -> ResultType<Vec<Value>> {
     let have = Config::get_option("rkz-pw-rev");
     let n = nonce();
     let (id, uuid) = me();
@@ -174,6 +191,7 @@ fn once(busy: bool, conns: &[(String, String)], results: &[Value]) -> ResultType
             "nonce": n,
             "conns": conns.iter().map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>(),
             "done": results,
+            "sys": sys,
         }),
     )?;
     let mut todo = Vec::new();
@@ -247,9 +265,98 @@ fn run_action(a: &Value) -> Option<Value> {
         .map(|_| "очередь печати очищена".to_owned()),
         "file" => file_action(&a["arg"], false),
         "install" => file_action(&a["arg"], true),
+        "wake" => wake(&a["arg"]),
         _ => Err("этот выпуск программы такого действия не знает".to_owned()),
     };
     Some(json!({"id": id, "ok": res.is_ok(), "out": res.unwrap_or_else(|e| e)}))
+}
+
+/// Sends the switch-on signal for a computer in the same network as this one. The panel asks a
+/// neighbour to do it: its own signal does not pass the router into other networks.
+fn wake(arg: &Value) -> Result<String, String> {
+    let macs: Vec<wol::MacAddr> = arg["macs"]
+        .as_array()
+        .map(|list| list.iter().filter_map(|m| m.as_str()?.parse().ok()).collect())
+        .unwrap_or_default();
+    if macs.is_empty() {
+        return Err("неверный адрес сетевой карты".to_owned());
+    }
+    let bcast: Option<std::net::IpAddr> = arg["bcast"].as_str().and_then(|s| s.parse().ok());
+    let mut sent = 0;
+    for mac in &macs {
+        // through every network card of this computer: which one faces that computer is not known
+        for iface in default_net::get_interfaces() {
+            for v4 in iface.ipv4.iter().filter(|x| !x.addr.is_loopback()) {
+                if wol::send_wol(*mac, None, Some(std::net::IpAddr::V4(v4.addr))).is_ok() {
+                    sent += 1;
+                }
+            }
+        }
+        if let Some(b) = bcast {
+            if wol::send_wol(*mac, Some(b), None).is_ok() {
+                sent += 1;
+            }
+        }
+    }
+    if sent == 0 {
+        Err("сигнал не отправился: у компьютера нет сети".to_owned())
+    } else {
+        Ok("сигнал включения отправлен".to_owned())
+    }
+}
+
+// ---------------------------------------------------------------- about this computer
+
+/// What the card of this computer in the program shows: who is logged in to Windows, how long it
+/// runs, the room on the system disk, and the network card, by which it can be switched on.
+fn sys_info() -> Value {
+    let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_owned());
+    let root: Vec<u16> = format!("{}\\", drive).encode_utf16().chain(Some(0)).collect();
+    let (mut free, mut total) = (0u64, 0u64);
+    unsafe {
+        let _ = windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
+            windows::core::PCWSTR(root.as_ptr()),
+            Some(&mut free as *mut u64),
+            Some(&mut total as *mut u64),
+            None,
+        );
+    }
+    let up = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } / 1000;
+    json!({
+        "user": crate::platform::get_active_username(),
+        "up": up,
+        "disk": drive,
+        "free": free,
+        "total": total,
+        "mac": panel_mac(),
+    })
+}
+
+/// The network card through which this computer reaches the panel.
+fn panel_mac() -> String {
+    let host = RKZ_PANEL_URL
+        .trim_start_matches("http://")
+        .split('/')
+        .next()
+        .unwrap_or("");
+    let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") else {
+        return String::new();
+    };
+    // nothing is sent: connecting a UDP socket only picks the route
+    if sock.connect(host).is_err() {
+        return String::new();
+    }
+    let Ok(local) = sock.local_addr() else {
+        return String::new();
+    };
+    for iface in default_net::get_interfaces() {
+        if iface.ipv4.iter().any(|x| std::net::IpAddr::V4(x.addr) == local.ip()) {
+            if let Some(mac) = iface.mac_addr {
+                return mac.address();
+            }
+        }
+    }
+    String::new()
 }
 
 fn run(program: &str, args: &[&str], limit: Duration) -> Result<i32, String> {
@@ -378,8 +485,10 @@ fn download(fid: &str, to: &Path, size: u64, sha: &str) -> Result<(), String> {
 
 // ---------------------------------------------------------------- one-time passes
 
-/// Passes the panel issued for this computer within the last minute: (number, value, whose).
-pub async fn passes() -> Vec<(i64, String, String)> {
+/// Passes the panel issued for this computer within the last minute: (number, value, whose, and
+/// the name to show the person at this computer: the panel's name of the computer the administrator
+/// connects from, empty when the panel does not know it).
+pub async fn passes() -> Vec<(i64, String, String, String)> {
     let n = nonce();
     let (id, uuid) = me();
     let Ok(answer) = ask("api/agent/pass", json!({"id": id, "uuid": uuid, "nonce": n})).await else {
@@ -397,6 +506,7 @@ pub async fn passes() -> Vec<(i64, String, String)> {
                         p["n"].as_i64()?,
                         p["t"].as_str()?.to_owned(),
                         p["by"].as_str().unwrap_or("").to_owned(),
+                        p["who"].as_str().unwrap_or("").to_owned(),
                     ))
                 })
                 .collect()
