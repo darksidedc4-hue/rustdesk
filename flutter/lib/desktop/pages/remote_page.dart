@@ -1,8 +1,8 @@
 import 'dart:async';
-import 'dart:io' show Process;
 
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:desktop_multi_window/desktop_multi_window.dart';
+import 'package:flutter_hbb/rkz_clip.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/scheduler.dart';
@@ -924,19 +924,21 @@ class _RemotePageState extends State<RemotePage>
         detail.files.map((f) => f.path).where((p) => p.isNotEmpty).toList();
     if (paths.isEmpty || _rkzDropBusy) return;
     if (_ffi.ffiModel.viewOnly || !_ffi.ffiModel.keyboard) return;
+    // files travel the way "copy here, paste there" does, and that way has its own switch
+    if (!bind.sessionGetToggleOptionSync(
+        sessionId: _ffi.sessionId, arg: kOptionEnableFileCopyPaste)) {
+      showToast('В этом сеансе выключено копирование файлов (меню сеанса)');
+      return;
+    }
     _rkzDropBusy = true;
     try {
-      final list = paths.map((p) => "'${p.replaceAll("'", "''")}'").join(',');
-      final res = await Process.run('powershell.exe', [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        'Set-Clipboard -LiteralPath $list'
-      ]);
-      if (res.exitCode != 0) {
+      if (!rkzClipboardSetFiles(paths)) {
         showToast('Не удалось взять файлы для передачи');
         return;
       }
+      showToast(paths.length == 1
+          ? 'Передаю файл'
+          : 'Передаю файлы: ${paths.length}');
       final pos = detail.globalPosition;
       final input = _ffi.inputModel;
       input.handleMouse({'type': 'mousemove', 'buttons': 0}, pos);
