@@ -3920,10 +3920,8 @@ impl Connection {
                             self.toggle_privacy_mode(t).await;
                         }
                     }
-                    Some(misc::Union::ChatMessage(c)) => {
-                        self.send_to_cm(ipc::Data::ChatMessage { text: c.text });
-                        self.chat_unanswered = true;
-                        self.update_auto_disconnect_timer();
+                    Some(misc::Union::ChatMessage(_)) => {
+                        // rkz: there is no text chat: a message from an older program is not shown
                     }
                     Some(misc::Union::Option(o)) => {
                         if self.authed_conn_type() == Some(AuthConnType::Remote) {

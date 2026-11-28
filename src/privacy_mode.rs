@@ -352,6 +352,9 @@ async fn set_privacy_mode_state(
         .await
 }
 
+#[cfg(target_os = "windows")]
+const RKZ_PRIVACY_VIRTUAL_DISPLAY: bool = false;
+
 pub fn get_supported_privacy_mode_impl() -> Vec<(&'static str, &'static str)> {
     #[cfg(target_os = "windows")]
     {
@@ -368,7 +371,12 @@ pub fn get_supported_privacy_mode_impl() -> Vec<(&'static str, &'static str)> {
             }
         }
 
-        if is_installed() && crate::platform::windows::is_self_service_running() {
+        // rkz: one privacy mode, the window over the screen with the company's picture; the one
+        // through a virtual display is not offered
+        if RKZ_PRIVACY_VIRTUAL_DISPLAY
+            && is_installed()
+            && crate::platform::windows::is_self_service_running()
+        {
             vec_impls.push((
                 PRIVACY_MODE_IMPL_WIN_VIRTUAL_DISPLAY,
                 "privacy_mode_impl_virtual_display_tip",

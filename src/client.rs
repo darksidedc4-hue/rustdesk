@@ -407,9 +407,12 @@ fn rkz_fixed_session_options(config: &mut PeerConfig) {
     config.enable_file_copy_paste.v = true;
     config.reverse_mouse_wheel = "N".to_owned();
     config.trackpad_speed = 100;
-    if config.keyboard_mode == "legacy" {
-        config.keyboard_mode = "map".to_owned();
-    }
+    config.keyboard_mode = "map".to_owned();
+    config.view_only.v = false;
+    config.show_my_cursor.v = false;
+    config.disable_clipboard.v = false;
+    config.lock_after_session_end.v = false;
+    config.use_all_my_displays_for_the_remote_session.clear();
     for k in ["zoom-cursor", "swap-left-right-mouse", "codec-preference"] {
         config.options.remove(k);
     }
