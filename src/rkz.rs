@@ -65,9 +65,67 @@ async fn ask_sync(path: &str, body: Value) -> ResultType<Value> {
     ask(path, body).await
 }
 
+// ---------------------------------------------------------------- old shortcuts
+
+/// The shortcut installations make now. Keep in step with APP in make_192.py and make_195.py.
+const SHORTCUT: &str = "ОКРЗ Desk.lnk";
+
+/// Shortcuts to this same program left by earlier installations. The July rollout renamed the
+/// shortcut of the MSI package, and no installer knows that name, so none removes it; upstream and
+/// our earlier builds named theirs differently.
+const OLD_SHORTCUTS: [&str; 4] = [
+    "Удалённый рабочий стол.lnk",
+    "Удаленный рабочий стол.lnk",
+    "RustDesk.lnk",
+    "РКЗ Desk.lnk",
+];
+
+/// Whether a shortcut starts the installed program. A shortcut keeps its target as bytes in several
+/// pieces, so the two parts are looked for separately; a copy of the program run from elsewhere (the
+/// launchers for other servers people keep) is not under Program Files and does not match.
+fn starts_program(path: &Path) -> bool {
+    let Ok(bytes) = std::fs::read(path) else {
+        return false;
+    };
+    let bytes = bytes.to_ascii_lowercase();
+    let has = |part: &[u8]| bytes.windows(part.len()).any(|w| w == part);
+    has(b"rustdesk.exe") && has(b"program files")
+}
+
+/// Removes the old shortcuts from the shared desktop and from every person's desktop, once the
+/// current one is on the shared desktop: a person always keeps one way to start the program.
+fn tidy_shortcuts() {
+    let public = std::env::var("PUBLIC").unwrap_or_else(|_| "C:\\Users\\Public".to_owned());
+    let public = PathBuf::from(public).join("Desktop");
+    if !starts_program(&public.join(SHORTCUT)) {
+        return;
+    }
+    let mut desktops = vec![public];
+    let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_owned());
+    if let Ok(list) = std::fs::read_dir(PathBuf::from(drive + "\\Users")) {
+        desktops.extend(list.flatten().map(|e| e.path().join("Desktop")));
+    }
+    for dir in desktops {
+        for name in OLD_SHORTCUTS {
+            let path = dir.join(name);
+            if starts_program(&path) {
+                match std::fs::remove_file(&path) {
+                    Ok(()) => log::info!("rkz: old shortcut removed: {}", path.display()),
+                    Err(e) => log::warn!("rkz: old shortcut {} stays: {}", path.display(), e),
+                }
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------- the service loop
 
 pub fn start() {
+    // after the installer has put the current shortcut in place
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(90));
+        tidy_shortcuts();
+    });
     std::thread::spawn(|| {
         let mut last_post = Instant::now() - IDLE + Duration::from_secs(20);
         let mut last_seen = String::new();
