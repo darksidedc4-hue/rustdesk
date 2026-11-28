@@ -700,6 +700,10 @@ message OptionMessage {
   BoolOption disable_camera = 17;
   BoolOption terminal_persistent = 18;
   BoolOption show_my_cursor = 19;
+  // rkz: the sounds of the controlled computer the controlling side wants: its system sound and its
+  // microphone, mixed into one stream when both are wanted
+  BoolOption rkz_sys_sound = 1001;
+  BoolOption rkz_mic = 1002;
 }
 
 message TestDelay {

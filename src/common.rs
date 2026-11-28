@@ -1070,7 +1070,7 @@ pub fn rkz_agent_start() {
 }
 
 // rkz: our own release line. VERSION stays the upstream one, peers use it to decide what the other side supports.
-pub(crate) const RKZ_RELEASE: &str = "1.9.27";
+pub(crate) const RKZ_RELEASE: &str = "1.9.28";
 
 pub fn check_software_update() {
     // rkz: no "new version" card in the window, the service updates silently.
@@ -2577,6 +2577,12 @@ pub fn load_custom_client() {
         .write()
         .unwrap()
         .insert("enable-remote-printer".to_owned(), "N".to_owned());
+    // rkz: the sound of the computer may be listened to and recorded (the owner, 29.11); the July
+    // rollout had switched it off everywhere
+    config::OVERWRITE_SETTINGS
+        .write()
+        .unwrap()
+        .insert("enable-audio".to_owned(), "Y".to_owned());
     for k in [
         "enable-abr",
         "enable-directx-capture",

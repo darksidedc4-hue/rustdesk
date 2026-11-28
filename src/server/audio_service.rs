@@ -69,6 +69,59 @@ fn get_audio_input() -> String {
         .unwrap_or(Config::get_option("audio-input"))
 }
 
+// rkz: which sounds of this computer each controlling side wants: (system sound, microphone).
+// A side that never said (an older program) wants the system sound only, as before.
+lazy_static::lazy_static! {
+    static ref RKZ_WANTS: Mutex<std::collections::HashMap<i32, (bool, bool)>> = Default::default();
+    static ref RKZ_CAPTURE: Mutex<(bool, bool)> = Mutex::new((true, false));
+}
+
+pub fn rkz_wants(id: i32, sys: Option<bool>, mic: Option<bool>) {
+    {
+        let mut wants = RKZ_WANTS.lock().unwrap();
+        let w = wants.entry(id).or_insert((true, false));
+        if let Some(v) = sys {
+            w.0 = v;
+        }
+        if let Some(v) = mic {
+            w.1 = v;
+        }
+    }
+    rkz_recompute();
+}
+
+pub fn rkz_forget(id: i32) {
+    if RKZ_WANTS.lock().unwrap().remove(&id).is_some() {
+        rkz_recompute();
+    }
+}
+
+fn rkz_recompute() {
+    let want = {
+        let wants = RKZ_WANTS.lock().unwrap();
+        if wants.is_empty() {
+            (true, false)
+        } else {
+            (wants.values().any(|w| w.0), wants.values().any(|w| w.1))
+        }
+    };
+    let mut capture = RKZ_CAPTURE.lock().unwrap();
+    if *capture != want {
+        log::info!("rkz: sound sources now: system {}, microphone {}", want.0, want.1);
+        *capture = want;
+        drop(capture);
+        restart();
+    }
+}
+
+/// What the capture takes besides an explicitly chosen device: (system sound, microphone).
+fn rkz_capture() -> (bool, bool) {
+    if VOICE_CALL_INPUT_DEVICE.lock().unwrap().is_some() || !Config::get_option("audio-input").is_empty() {
+        return (true, false);
+    }
+    *RKZ_CAPTURE.lock().unwrap()
+}
+
 pub fn restart() {
     log::info!("restart the audio service, freezing now...");
     if RESTARTING.load(Ordering::SeqCst) {
@@ -224,6 +277,8 @@ mod cpal_impl {
 
     struct ActiveCaptureStream {
         stream: Option<Box<dyn StreamTrait>>,
+        // rkz: the microphone captured beside the system sound
+        _rkz_mic: Option<Box<dyn StreamTrait>>,
         format: Arc<Message>,
         _encoder_worker: audio_capture_queue::CaptureEncoderWorker,
         errors: CaptureErrorHandler,
@@ -301,21 +356,93 @@ mod cpal_impl {
     struct CaptureFrameProcessor {
         config: CaptureFrameProcessorConfig,
         resampler: Option<crate::audio_resampler::FixedFrameAudioResampler>,
-        sender: audio_capture_queue::CapturePcmSender,
+        sender: PcmSink,
         rechannel_buffer: Vec<f32>,
     }
 
-    struct CaptureStreamOutput {
+    /// rkz: where captured packets go: to the encoder, or to the mix of the system sound and the
+    /// microphone (the flag tells which of the two the packet is).
+    enum PcmSink {
+        Direct(audio_capture_queue::CapturePcmSender),
+        Mix(Arc<Mutex<RkzMix>>, bool),
+    }
+
+    impl PcmSink {
+        fn submit(&mut self, packet: &[f32]) {
+            match self {
+                PcmSink::Direct(sender) => sender.submit(packet),
+                PcmSink::Mix(mix, mic) => mix.lock().unwrap().put(packet, *mic),
+            }
+        }
+    }
+
+    /// rkz: the system sound and the microphone in one stream. The microphone delivers steadily
+    /// and sets the pace; the system sound (silent capture delivers nothing) is added to it. While
+    /// the microphone gives nothing for a while, the system sound goes out alone.
+    struct RkzMix {
         sender: audio_capture_queue::CapturePcmSender,
+        samples: usize,
+        sys: std::collections::VecDeque<Vec<f32>>,
+        last_mic: std::time::Instant,
+        buf: Vec<f32>,
+    }
+
+    impl RkzMix {
+        fn put(&mut self, packet: &[f32], mic: bool) {
+            if mic {
+                self.last_mic = std::time::Instant::now();
+                self.buf.clear();
+                rkz_fit(packet, self.samples, &mut self.buf);
+                if let Some(sys) = self.sys.pop_front() {
+                    for (a, b) in self.buf.iter_mut().zip(sys.iter()) {
+                        *a = (*a + *b).clamp(-1.0, 1.0);
+                    }
+                }
+                self.sender.submit(&self.buf);
+            } else {
+                let mut v = Vec::with_capacity(self.samples);
+                rkz_fit(packet, self.samples, &mut v);
+                self.sys.push_back(v);
+                while self.sys.len() > 10 {
+                    self.sys.pop_front();
+                }
+                if self.last_mic.elapsed() > std::time::Duration::from_millis(100) {
+                    while let Some(sys) = self.sys.pop_front() {
+                        self.sender.submit(&sys);
+                    }
+                }
+            }
+        }
+    }
+
+    /// A packet the size the encoder takes: mono doubled to stereo, stereo averaged to mono.
+    fn rkz_fit(packet: &[f32], samples: usize, out: &mut Vec<f32>) {
+        if packet.len() == samples {
+            out.extend_from_slice(packet);
+        } else if packet.len() * 2 == samples {
+            for s in packet {
+                out.push(*s);
+                out.push(*s);
+            }
+        } else if packet.len() == samples * 2 {
+            for c in packet.chunks(2) {
+                out.push((c[0] + c[1]) / 2.0);
+            }
+        } else {
+            out.resize(samples, 0.0);
+            let n = packet.len().min(samples);
+            out[..n].copy_from_slice(&packet[..n]);
+        }
+    }
+
+    struct CaptureStreamOutput {
+        sender: PcmSink,
         sample_rate: u32,
         encode_channel: magnum_opus::Channels,
     }
 
     impl CaptureFrameProcessor {
-        fn new(
-            config: CaptureFrameProcessorConfig,
-            sender: audio_capture_queue::CapturePcmSender,
-        ) -> ResultType<Self> {
+        fn new(config: CaptureFrameProcessorConfig, sender: PcmSink) -> ResultType<Self> {
             let resampler = if config.input_rate == config.output_rate {
                 None
             } else {
@@ -401,6 +528,10 @@ mod cpal_impl {
         let audio_input = super::get_audio_input();
         if !audio_input.is_empty() {
             return get_audio_input(&audio_input);
+        }
+        // rkz: only the microphone is wanted
+        if super::rkz_capture() == (false, true) {
+            return get_audio_input("");
         }
         // The pinned CPAL uses event-driven WASAPI loopback here. Windows versions
         // before Windows 10 1703 do not signal capture events, so system audio does
@@ -498,6 +629,19 @@ mod cpal_impl {
         };
         let (sender, encoder_worker) =
             audio_capture_queue::start_capture_encoder(encoder_config, sp)?;
+        // rkz: the system sound and the microphone together go through one mix
+        let (sender, mic_sink) = if super::rkz_capture() == (true, true) {
+            let mix = Arc::new(Mutex::new(RkzMix {
+                sender,
+                samples: capture_packet_layout(sample_rate, ch as u16)?.1,
+                sys: Default::default(),
+                last_mic: std::time::Instant::now() - std::time::Duration::from_secs(1),
+                buf: Vec::new(),
+            }));
+            (PcmSink::Mix(mix.clone(), false), Some(PcmSink::Mix(mix, true)))
+        } else {
+            (PcmSink::Direct(sender), None)
+        };
         let output = CaptureStreamOutput {
             sender,
             sample_rate,
@@ -519,12 +663,45 @@ mod cpal_impl {
         stream.play()?;
         #[cfg(target_os = "macos")]
         log::info!("Audio capture start call succeeded");
+        let mut rkz_mic: Option<Box<dyn StreamTrait>> = None;
+        if let Some(sink) = mic_sink {
+            match rkz_open_mic(sink, sample_rate, ch) {
+                Ok(s) => rkz_mic = Some(s),
+                Err(e) => log::warn!("rkz: the microphone is not captured: {e:#}"),
+            }
+        }
         Ok(ActiveCaptureStream {
+            _rkz_mic: rkz_mic,
             stream: Some(Box::new(stream)),
             format: Arc::new(create_format_msg(sample_rate, ch as _)),
             _encoder_worker: encoder_worker,
             errors,
         })
+    }
+
+    /// rkz: the default microphone, converted to the encoder's rate and channels, into the mix.
+    fn rkz_open_mic(
+        sink: PcmSink,
+        sample_rate: u32,
+        ch: magnum_opus::Channels,
+    ) -> ResultType<Box<dyn StreamTrait>> {
+        use cpal::SampleFormat::*;
+        let (device, config) = get_audio_input("")?;
+        let output = CaptureStreamOutput {
+            sender: sink,
+            sample_rate,
+            encode_channel: ch,
+        };
+        let (stream, _errors) = match config.sample_format() {
+            I16 => build_input_stream::<i16>(device, &config, output)?,
+            I32 => build_input_stream::<i32>(device, &config, output)?,
+            U16 => build_input_stream::<u16>(device, &config, output)?,
+            F32 => build_input_stream::<f32>(device, &config, output)?,
+            f => bail!("unsupported microphone format: {:?}", f),
+        };
+        stream.play()?;
+        log::info!("rkz: the microphone is captured with the system sound");
+        Ok(Box::new(stream))
     }
 
     fn convert_input_samples<T>(data: &[T]) -> impl Iterator<Item = f32> + '_

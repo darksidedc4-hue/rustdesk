@@ -13,9 +13,37 @@ use std::{
     sync::mpsc::Sender,
     time::Instant,
 };
-use webm::mux::{self, Segment, Track, VideoTrack, Writer};
+use webm::mux::{self, AudioTrack, Segment, Track, VideoTrack, Writer};
 
 const MIN_SECS: u64 = 1;
+
+/// rkz: the sound of a recording: Opus packets (48 kHz stereo, 20 ms each) with their time in
+/// milliseconds since the recording started, and that time now.
+pub trait RecordAudio: Send + Sync {
+    fn elapsed_ms(&self) -> u64;
+    fn take(&self) -> Vec<(u64, Vec<u8>)>;
+}
+
+#[derive(Clone)]
+pub struct RecordAudioRef(pub std::sync::Arc<dyn RecordAudio>);
+
+impl std::fmt::Debug for RecordAudioRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RecordAudio")
+    }
+}
+
+/// The header players need to decode an Opus track (RFC 7845): 48 kHz stereo.
+fn rkz_opus_head() -> Vec<u8> {
+    let mut h = b"OpusHead".to_vec();
+    h.push(1);
+    h.push(2);
+    h.extend_from_slice(&312u16.to_le_bytes());
+    h.extend_from_slice(&48000u32.to_le_bytes());
+    h.extend_from_slice(&0i16.to_le_bytes());
+    h.push(0);
+    h
+}
 
 // Replace characters that are invalid in Windows filename components so recordings remain portable.
 // Control characters are also replaced because they can make filenames invalid
@@ -41,6 +69,8 @@ pub struct RecorderContext {
     pub display_idx: usize,
     pub camera: bool,
     pub tx: Option<Sender<RecordState>>,
+    // rkz: the sound that goes into the file, None: the picture only
+    pub audio: Option<RecordAudioRef>,
 }
 
 #[derive(Debug, Clone)]
@@ -291,6 +321,47 @@ struct WebmRecorder {
     key: bool,
     written: bool,
     start: Instant,
+    // rkz: the sound track, the video time and the sound time of the first frame, the sound
+    // packets waiting for the video to catch up, the time of the last one written
+    at: Option<AudioTrack>,
+    origin: Option<(i64, u64)>,
+    pending: std::collections::VecDeque<(u64, Vec<u8>)>,
+    last_audio_ns: u64,
+}
+
+impl WebmRecorder {
+    /// rkz: writes the sound up to video time `upto` in milliseconds of the stream, all of it with
+    /// None. The sound keeps the time of this computer, the video the time of the other one: both
+    /// are tied at the first frame.
+    fn rkz_write_audio(&mut self, upto: Option<i64>) {
+        let Some(audio) = self.ctx.audio.as_ref() else {
+            return;
+        };
+        let Some(at) = self.at.as_mut() else {
+            return;
+        };
+        self.pending.extend(audio.0.take());
+        let Some((pts0, a0)) = self.origin else {
+            return;
+        };
+        while let Some((a, _)) = self.pending.front() {
+            if *a < a0 {
+                self.pending.pop_front();
+                continue;
+            }
+            let t = pts0 + (*a - a0) as i64;
+            if upto.map_or(false, |u| t > u) {
+                break;
+            }
+            let Some((_, data)) = self.pending.pop_front() else {
+                break;
+            };
+            let ns = t.max(0) as u64 * 1_000_000;
+            if ns >= self.last_audio_ns && at.add_frame(&data, ns, true) {
+                self.last_audio_ns = ns;
+            }
+        }
+    }
 }
 
 impl RecorderApi for WebmRecorder {
@@ -328,6 +399,16 @@ impl RecorderApi for WebmRecorder {
                 bail!("Failed to set codec private");
             }
         }
+        // rkz: the sound track is track 2, after the video
+        let at = if ctx.audio.is_some() {
+            let at = webm.add_audio_track(48000, 2, Some(2), mux::AudioCodecId::Opus);
+            if !webm.set_codec_private(2, &rkz_opus_head()) {
+                bail!("Failed to set the sound codec private");
+            }
+            Some(at)
+        } else {
+            None
+        };
         Ok(WebmRecorder {
             vt,
             webm: Some(webm),
@@ -336,6 +417,10 @@ impl RecorderApi for WebmRecorder {
             key: false,
             written: false,
             start: Instant::now(),
+            at,
+            origin: None,
+            pending: Default::default(),
+            last_audio_ns: 0,
         })
     }
 
@@ -344,6 +429,12 @@ impl RecorderApi for WebmRecorder {
             self.key = true;
         }
         if self.key {
+            if self.origin.is_none() {
+                if let Some(audio) = self.ctx.audio.as_ref() {
+                    self.origin = Some((frame.pts, audio.0.elapsed_ms()));
+                }
+            }
+            self.rkz_write_audio(Some(frame.pts));
             let ok = self
                 .vt
                 .add_frame(&frame.data, frame.pts as u64 * 1_000_000, frame.key);
@@ -359,6 +450,7 @@ impl RecorderApi for WebmRecorder {
 
 impl Drop for WebmRecorder {
     fn drop(&mut self) {
+        self.rkz_write_audio(None);
         let _ = std::mem::replace(&mut self.webm, None).map_or(false, |webm| webm.finalize(None));
         let mut state = RecordState::WriteTail;
         if !self.written || self.start.elapsed().as_secs() < MIN_SECS {

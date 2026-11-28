@@ -116,6 +116,31 @@ class _DesktopServerPageState extends State<DesktopServerPage>
   bool get wantKeepAlive => true;
 }
 
+// rkz: the person at this computer is told the screen is being recorded: big for the first five
+// seconds, then a line while it lasts
+Widget rkzRecordingBanner(ServerModel model) {
+  if (model.rkzRecordingIds.isEmpty) return const SizedBox.shrink();
+  final big = DateTime.now().isBefore(model.rkzNoticeUntil);
+  return Container(
+    width: double.infinity,
+    color: const Color(0xFFC62828),
+    padding: EdgeInsets.symmetric(horizontal: 12, vertical: big ? 14 : 4),
+    child: Row(children: [
+      Icon(Icons.fiber_manual_record, color: Colors.white, size: big ? 20 : 12),
+      const SizedBox(width: 8),
+      Expanded(
+        child: Text(
+          big ? 'Сейчас идёт запись экрана' : 'Идёт запись экрана',
+          style: TextStyle(
+              color: Colors.white,
+              fontSize: big ? 17 : 12,
+              fontWeight: FontWeight.w600),
+        ),
+      ),
+    ]),
+  );
+}
+
 class ConnectionManager extends StatefulWidget {
   @override
   State<StatefulWidget> createState() => ConnectionManagerState();
@@ -268,7 +293,10 @@ class ConnectionManagerState extends State<ConnectionManager>
                   ]);
                   return Container(
                     color: Theme.of(context).scaffoldBackgroundColor,
-                    child: row,
+                    child: Column(children: [
+                      rkzRecordingBanner(serverModel),
+                      Expanded(child: row),
+                    ]),
                   );
                 },
               ),

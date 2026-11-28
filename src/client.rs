@@ -2242,6 +2242,9 @@ pub struct AudioHandler {
     playback_status: Arc<audio_playback::AudioPlaybackStatus>,
     #[cfg(target_os = "windows")]
     playback_recovery: audio_playback_recovery::PlaybackRecovery,
+    // rkz: the recording this sound also goes into
+    #[cfg(windows)]
+    rkz_rec: Option<Arc<crate::rkz_record::Rec>>,
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -2514,7 +2517,14 @@ impl AudioHandler {
 
     /// Handle audio format and create an audio decoder.
     pub fn handle_format(&mut self, f: AudioFormat) {
+        // rkz: a new format rebuilds the handler; the recording it feeds stays
+        #[cfg(windows)]
+        let rkz_rec = self.rkz_rec.take();
         self.handle_format_with_start(f, Self::start_audio);
+        #[cfg(windows)]
+        {
+            self.rkz_rec = rkz_rec;
+        }
     }
 
     fn handle_format_with_start(
@@ -2611,6 +2621,14 @@ impl AudioHandler {
             };
             let channels = self.channels;
             let n = decoded_frames * channels as usize;
+            #[cfg(windows)]
+            if let Some(rec) = &self.rkz_rec {
+                rec.push_remote(&buffer[0..n], self.sample_rate.0, channels);
+                // recorded, but not listened to in the session
+                if !rec.listening() {
+                    return;
+                }
+            }
             #[cfg(not(target_os = "linux"))]
             {
                 let config = DecodedAudioConfig {
@@ -2836,12 +2854,25 @@ impl VideoHandler {
         self.first_frame = true;
     }
 
+    /// rkz: the size of the picture last shown, for the quality of a recording.
+    fn rkz_size(&self) -> (usize, usize) {
+        if self.rgb.w > 0 {
+            (self.rgb.w, self.rgb.h)
+        } else {
+            (self.texture.w, self.texture.h)
+        }
+    }
+
     /// Start or stop screen record.
     pub fn record_screen(&mut self, start: bool, id: String, display_idx: usize, camera: bool) {
         self.record = false;
         if start {
             self.recorder = Recorder::new(RecorderContext {
                 server: false,
+                #[cfg(windows)]
+                audio: crate::rkz_record::audio_for(&id),
+                #[cfg(not(windows))]
+                audio: None,
                 id,
                 dir: crate::ui_interface::video_save_directory(false),
                 display_idx,
@@ -3317,14 +3348,18 @@ impl LoginConfigHandler {
                 BoolOption::No
             })
             .into();
-        } else if name == "disable-audio" {
-            config.disable_audio.v = !config.disable_audio.v;
-            option.disable_audio = (if config.disable_audio.v {
-                BoolOption::Yes
+        } else if name == "disable-audio" || name == "rkz-remote-mic" {
+            // rkz: the system sound and the microphone of the other computer are asked together
+            if name == "disable-audio" {
+                config.disable_audio.v = !config.disable_audio.v;
+            } else if config.options.get(&name).map_or(false, |v| !v.is_empty()) {
+                config.options.remove(&name);
             } else {
-                BoolOption::No
-            })
-            .into();
+                config.options.insert(name.clone(), "Y".to_owned());
+            }
+            option = Self::rkz_audio_option_from(&config, self.record_state);
+            #[cfg(windows)]
+            crate::rkz_record::set_listen(&self.id, Self::rkz_listening(&config));
         } else if name == "disable-clipboard" {
             config.disable_clipboard.v = !config.disable_clipboard.v;
             option.disable_clipboard = (if config.disable_clipboard.v {
@@ -3511,9 +3546,11 @@ impl LoginConfigHandler {
         if !view_only && self.get_toggle_option("lock-after-session-end") {
             msg.lock_after_session_end = BoolOption::Yes.into();
         }
-        if self.get_toggle_option("disable-audio") {
-            msg.disable_audio = BoolOption::Yes.into();
-        }
+        // rkz: the sounds of the other computer (system sound, microphone)
+        let audio = Self::rkz_audio_option_from(&self.config, false);
+        msg.disable_audio = audio.disable_audio;
+        msg.rkz_sys_sound = audio.rkz_sys_sound;
+        msg.rkz_mic = audio.rkz_mic;
         if !view_only && self.get_toggle_option(keys::OPTION_ENABLE_FILE_COPY_PASTE) {
             msg.enable_file_transfer = BoolOption::Yes.into();
         }
@@ -3521,6 +3558,81 @@ impl LoginConfigHandler {
             msg.disable_clipboard = BoolOption::Yes.into();
         }
         msg.supported_decoding = MessageField::some(self.get_supported_decoding());
+        Some(msg)
+    }
+
+    /// rkz: whether the session menu has a sound of the other computer on.
+    pub fn rkz_listening(config: &PeerConfig) -> bool {
+        !config.disable_audio.v
+            || config
+                .options
+                .get("rkz-remote-mic")
+                .map_or(false, |v| !v.is_empty())
+    }
+
+    /// rkz: the sounds asked from the other computer: what the session menu has on ("Звук
+    /// системы", "Звук микрофона"), plus what a running recording takes (the "Запись" settings).
+    pub fn rkz_audio_option_from(config: &PeerConfig, recording: bool) -> OptionMessage {
+        let listen_sys = !config.disable_audio.v;
+        let listen_mic = config
+            .options
+            .get("rkz-remote-mic")
+            .map_or(false, |v| !v.is_empty());
+        #[cfg(windows)]
+        let (rec_sys, rec_mic) = (
+            recording && crate::rkz_record::wants(crate::rkz_record::OPT_REMOTE_SYS),
+            recording && crate::rkz_record::wants(crate::rkz_record::OPT_REMOTE_MIC),
+        );
+        #[cfg(not(windows))]
+        let (rec_sys, rec_mic) = (false, recording && false);
+        let (sys, mic) = (listen_sys || rec_sys, listen_mic || rec_mic);
+        let b = |v: bool| -> hbb_common::protobuf::EnumOrUnknown<BoolOption> {
+            if v {
+                BoolOption::Yes.into()
+            } else {
+                BoolOption::No.into()
+            }
+        };
+        OptionMessage {
+            disable_audio: b(!(sys || mic)),
+            rkz_sys_sound: b(sys),
+            rkz_mic: b(mic),
+            ..Default::default()
+        }
+    }
+
+    /// rkz: while recording, the picture is asked at about 3 Mbit/s (the owner's choice for
+    /// recordings), afterwards at the quality chosen for this computer again.
+    pub fn rkz_record_quality(&self, start: bool, w: usize, h: usize) -> Option<Message> {
+        let mut option = OptionMessage::default();
+        if start {
+            if w == 0 || h == 0 {
+                return None;
+            }
+            let base = scrap::codec::base_bitrate(w as u32, h as u32).max(1) as f32;
+            // the other side takes custom quality as a ratio of value * 2 / 100 to its base bitrate
+            let value = (3000.0 / base * 50.0).round().clamp(5.0, 2000.0) as i32;
+            option.custom_image_quality = value << 8;
+        } else {
+            let q = self.image_quality.clone();
+            if let Some(q) = self.get_image_quality_enum(&q, false) {
+                option.image_quality = q.into();
+            } else if q == "custom" {
+                let v = self
+                    .load_config()
+                    .custom_image_quality
+                    .first()
+                    .cloned()
+                    .unwrap_or(50);
+                option.custom_image_quality = v << 8;
+            } else {
+                option.image_quality = ImageQuality::Balanced.into();
+            }
+        }
+        let mut misc = Misc::new();
+        misc.set_option(option);
+        let mut msg = Message::new();
+        msg.set_misc(misc);
         Some(msg)
     }
 
@@ -4068,6 +4180,9 @@ pub enum MediaData {
     AudioFormat(AudioFormat),
     Reset,
     RecordScreen(bool),
+    // rkz: the recording the sound of the session also goes into, None when it stops
+    #[cfg(windows)]
+    RkzRecord(Option<Arc<crate::rkz_record::Rec>>),
 }
 
 pub type MediaSender = mpsc::Sender<MediaData>;
@@ -4217,6 +4332,12 @@ pub fn start_video_thread<F, T>(
                         let id = session.lc.read().unwrap().id.clone();
                         if let Some(handler) = video_handler.as_mut() {
                             handler.record_screen(start, id, display, is_view_camera);
+                            // rkz: the picture of a recording at about 3 Mbit/s, afterwards as before
+                            let (w, h) = handler.rkz_size();
+                            let msg = session.lc.read().unwrap().rkz_record_quality(start, w, h);
+                            if let Some(msg) = msg {
+                                session.send(Data::Message(msg));
+                            }
                         }
                     }
                     _ => {}
@@ -4248,6 +4369,10 @@ pub fn start_audio_thread() -> MediaSender {
                     MediaData::AudioFormat(f) => {
                         log::debug!("recved audio format, sample rate={}", f.sample_rate);
                         audio_handler.handle_format(f);
+                    }
+                    #[cfg(windows)]
+                    MediaData::RkzRecord(rec) => {
+                        audio_handler.rkz_rec = rec;
                     }
                     _ => {}
                 }

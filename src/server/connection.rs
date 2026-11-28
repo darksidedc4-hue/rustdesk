@@ -4036,10 +4036,15 @@ impl Connection {
                         .lock()
                         .unwrap()
                         .user_auto_adjust_fps(self.inner.id(), fps),
-                    Some(misc::Union::ClientRecordStatus(status)) => video_service::VIDEO_QOS
-                        .lock()
-                        .unwrap()
-                        .user_record(self.inner.id(), status),
+                    Some(misc::Union::ClientRecordStatus(status)) => {
+                        video_service::VIDEO_QOS
+                            .lock()
+                            .unwrap()
+                            .user_record(self.inner.id(), status);
+                        // rkz: the person at this computer is told the screen is being recorded
+                        log::info!("rkz: the controlling side records: {}", status);
+                        self.send_to_cm(ipc::Data::RkzRecording(status));
+                    }
                     #[cfg(windows)]
                     Some(misc::Union::SelectedSid(sid)) => {
                         if let Some(current_process_sid) =
@@ -4993,6 +4998,18 @@ impl Connection {
                         self.follow_remote_window,
                     );
                 }
+            }
+        }
+        // rkz: which sounds of this computer the controlling side wants: system sound, microphone
+        {
+            let pick = |v: hbb_common::protobuf::EnumOrUnknown<BoolOption>| match v.enum_value() {
+                Ok(BoolOption::Yes) => Some(true),
+                Ok(BoolOption::No) => Some(false),
+                _ => None,
+            };
+            let (sys, mic) = (pick(o.rkz_sys_sound), pick(o.rkz_mic));
+            if sys.is_some() || mic.is_some() {
+                super::audio_service::rkz_wants(self.inner.id(), sys, mic);
             }
         }
         if let Ok(q) = o.disable_audio.enum_value() {
@@ -7084,6 +7101,8 @@ mod raii {
                     .unwrap()
                     .on_connection_close(self.0);
             }
+            // rkz: the sounds this connection asked for are no longer asked
+            crate::audio_service::rkz_forget(self.0);
             // Clear per-connection state to avoid stale behavior if conn ids are reused.
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             clear_relative_mouse_active(self.0);

@@ -604,6 +604,8 @@ pub enum Data {
         #[serde(default = "legacy_hot_measured")]
         hot_measured: bool,
     },
+    // rkz: the controlling side of this connection started (true) or stopped recording the screen
+    RkzRecording(bool),
 }
 
 /// The default for a `hot_measured` that is not on the wire at all; see the field's docs.

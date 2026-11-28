@@ -821,6 +821,9 @@ impl Decoder {
         if id.is_empty() {
             return (PreferCodec::Auto, Chroma::I420);
         }
+        if RKZ_RECORD_VP9.lock().unwrap().iter().any(|x| x == id) {
+            return (PreferCodec::VP9, Chroma::I420);
+        }
         let options = PeerConfig::load(id).options;
         let codec = options
             .get("codec-preference")
@@ -888,6 +891,18 @@ pub fn enable_directx_capture() -> bool {
 pub fn allow_d3d_render() -> bool {
     use base::config::keys::OPTION_ALLOW_D3D_RENDER as OPTION;
     option2bool(OPTION, &hbb_common::config::LocalConfig::get_option(OPTION))
+}
+
+/// rkz: computers whose session is being recorded on this one: their picture is asked as VP9,
+/// which a WebM file with sound takes as it is.
+static RKZ_RECORD_VP9: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+pub fn rkz_record_vp9(id: &str, on: bool) {
+    let mut list = RKZ_RECORD_VP9.lock().unwrap();
+    list.retain(|x| x != id);
+    if on {
+        list.push(id.to_owned());
+    }
 }
 
 pub const BR_BEST: f32 = 1.5;

@@ -198,6 +198,9 @@ pub trait InvokeUiCM: Send + Clone + 'static + Sized {
     fn update_voice_call_state(&self, client: &Client);
 
     fn file_transfer_log(&self, action: &str, log: &str);
+
+    /// rkz: the controlling side of connection `id` started or stopped recording the screen.
+    fn rkz_recording(&self, _id: i32, _on: bool) {}
 }
 
 impl<T: InvokeUiCM> Deref for ConnectionManager<T> {
@@ -583,6 +586,9 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
                                 }
                                 Data::ChatMessage { text } => {
                                     self.cm.new_message(self.conn_id, text);
+                                }
+                                Data::RkzRecording(on) => {
+                                    self.cm.rkz_recording(self.conn_id, on);
                                 }
                                 Data::SwitchPermission { name, enabled } => {
                                     // Keep this branch scoped to privacy mode rollback.

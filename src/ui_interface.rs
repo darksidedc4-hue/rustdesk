@@ -1040,7 +1040,8 @@ pub fn video_save_directory(root: bool) -> String {
 
     if let Some(user) = directories_next::UserDirs::new() {
         if let Some(video_dir) = user.video_dir() {
-            let dir = try_create(&video_dir.join(&appname));
+            // rkz: the recordings folder carries the program's name people see
+            let dir = try_create(&video_dir.join("ОРКЗ Desk"));
             if !dir.is_empty() {
                 return dir;
             }

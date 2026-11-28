@@ -435,6 +435,13 @@ impl<T: InvokeUiSession> Remote<T> {
                     }
                 }
                 log::debug!("Exit io_loop of id={}", self.handler.get_id());
+                // rkz: a recording ends with the session
+                #[cfg(windows)]
+                {
+                    let id = self.handler.lc.read().unwrap().id.clone();
+                    crate::rkz_record::stop(&id);
+                    scrap::codec::rkz_record_vp9(&id, false);
+                }
                 // Stop client audio server.
                 if let Some(s) = self.stop_voice_call_sender.take() {
                     s.send(()).ok();
@@ -2955,6 +2962,33 @@ impl<T: InvokeUiSession> Remote<T> {
         }
     }
 
+    /// rkz: the sound of a recording, the picture as VP9 while it lasts, and the sounds asked
+    /// from the other computer for it.
+    #[cfg(windows)]
+    fn rkz_record_switch(&mut self, start: bool) {
+        let id = self.handler.lc.read().unwrap().id.clone();
+        let listen = crate::client::LoginConfigHandler::rkz_listening(&self.handler.lc.read().unwrap().config);
+        let rec = if start {
+            Some(crate::rkz_record::start(&id, listen))
+        } else {
+            crate::rkz_record::stop(&id);
+            None
+        };
+        self.audio_sender.send(MediaData::RkzRecord(rec)).ok();
+        scrap::codec::rkz_record_vp9(&id, start);
+        let msg = self.handler.lc.write().unwrap().update_supported_decodings();
+        self.sender.send(Data::Message(msg)).ok();
+        let option = crate::client::LoginConfigHandler::rkz_audio_option_from(
+            &self.handler.lc.read().unwrap().config,
+            start,
+        );
+        let mut misc = Misc::new();
+        misc.set_option(option);
+        let mut msg = Message::new();
+        msg.set_misc(misc);
+        self.sender.send(Data::Message(msg)).ok();
+    }
+
     fn update_record_state(&mut self) {
         // state
         let permission = self.handler.lc.read().unwrap().record_permission;
@@ -2968,6 +3002,9 @@ impl<T: InvokeUiSession> Remote<T> {
         }
         self.last_record_state = start;
         log::info!("record screen start: {start}");
+        // rkz: before the video threads start their files, so that the files get the sound
+        #[cfg(windows)]
+        self.rkz_record_switch(start);
         // update local
         for (_, v) in self.video_threads.iter_mut() {
             v.video_sender.send(MediaData::RecordScreen(start)).ok();

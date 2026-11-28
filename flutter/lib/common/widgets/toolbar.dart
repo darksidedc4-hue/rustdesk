@@ -1087,19 +1087,25 @@ Future<List<TToggleMenu>> toolbarDisplayToggle(
         ffi.qualityMonitorModel.checkShowQualityMonitor(sessionId);
       },
       child: Text(translate('Show quality monitor'))));
-  // mute
+  // rkz: the sounds of the other computer, each on its own: its system sound and its microphone
   if (isDefaultConn && perms['audio'] != false) {
-    final option = 'disable-audio';
-    final value =
-        bind.sessionGetToggleOptionSync(sessionId: sessionId, arg: option);
     v.add(TToggleMenu(
-        value: value,
+        value: !bind.sessionGetToggleOptionSync(
+            sessionId: sessionId, arg: 'disable-audio'),
         actionId: kShortcutActionToggleMute,
         onChanged: (value) {
           if (value == null) return;
-          bind.sessionToggleOption(sessionId: sessionId, value: option);
+          bind.sessionToggleOption(sessionId: sessionId, value: 'disable-audio');
         },
-        child: Text(translate('Mute'))));
+        child: Text('Звук системы')));
+    v.add(TToggleMenu(
+        value: bind.sessionGetToggleOptionSync(
+            sessionId: sessionId, arg: 'rkz-remote-mic'),
+        onChanged: (value) {
+          if (value == null) return;
+          bind.sessionToggleOption(sessionId: sessionId, value: 'rkz-remote-mic');
+        },
+        child: Text('Звук микрофона')));
   }
   // file copy and paste
   // If the version is less than 1.2.4, file copy and paste is supported on Windows only.

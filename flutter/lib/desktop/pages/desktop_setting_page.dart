@@ -57,6 +57,7 @@ enum SettingsTabKey {
   network,
   display,
   connection,
+  recording,
   account,
   printer,
   about,
@@ -76,6 +77,7 @@ class DesktopSettingPage extends StatefulWidget {
         bind.mainGetBuildinOption(key: kOptionHideNetworkSetting) != 'Y')
       SettingsTabKey.network,
     SettingsTabKey.connection,
+    SettingsTabKey.recording,
     if (!bind.isDisableAccount()) SettingsTabKey.account,
     if (isWindows &&
         !bind.isDisableSettings() &&
@@ -208,6 +210,10 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
           settingTabs.add(
               _TabInfo(tab, 'Подключение', Icons.link_outlined, Icons.link));
           break;
+        case SettingsTabKey.recording:
+          settingTabs.add(_TabInfo(tab, 'Запись',
+              Icons.fiber_manual_record_outlined, Icons.fiber_manual_record));
+          break;
         case SettingsTabKey.account:
           settingTabs.add(
               _TabInfo(tab, 'Account', Icons.person_outline, Icons.person));
@@ -243,6 +249,9 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
           break;
         case SettingsTabKey.connection:
           children.add(const _RkzConnection());
+          break;
+        case SettingsTabKey.recording:
+          children.add(const _RkzRecording());
           break;
         case SettingsTabKey.account:
           children.add(const _Account());
@@ -2593,6 +2602,65 @@ class _RkzConnectionState extends State<_RkzConnection> {
             style: TextStyle(
                 fontSize: 13, color: Theme.of(context).hintColor),
           ).marginOnly(left: _kContentHMargin, top: 8),
+        ]),
+      ],
+    ).marginOnly(bottom: _kListViewBottomMargin);
+  }
+}
+
+// rkz: what goes into a screen recording (the owner, 29.11): the picture at about 3 Mbit/s and,
+// each on its own, the sounds of both computers. The file stays on this computer.
+class _RkzRecording extends StatefulWidget {
+  const _RkzRecording({Key? key}) : super(key: key);
+
+  @override
+  State<_RkzRecording> createState() => _RkzRecordingState();
+}
+
+class _RkzRecordingState extends State<_RkzRecording> {
+  @override
+  Widget build(BuildContext context) {
+    final dir = bind.mainVideoSaveDirectory(root: false);
+    final hint = TextStyle(fontSize: 13, color: Theme.of(context).hintColor);
+    final scrollController = ScrollController();
+    return ListView(
+      controller: scrollController,
+      children: [
+        _Card(title: 'Звук в записи', children: [
+          _OptionCheckBox(context, 'Звук системы того компьютера',
+              'enable-rkz-rec-remote-sys',
+              isServer: false),
+          _OptionCheckBox(context, 'Микрофон человека за тем компьютером',
+              'enable-rkz-rec-remote-mic',
+              isServer: false),
+          _OptionCheckBox(context, 'Мой микрофон', 'enable-rkz-rec-local-mic',
+              isServer: false),
+          _OptionCheckBox(context, 'Звук системы этого компьютера',
+              'allow-rkz-rec-local-sys',
+              isServer: false),
+          Text(
+            'Запись начинается кнопкой на панели сеанса. Картинка пишется около '
+            '3 Мбит/с, звук одной дорожкой. Звук того компьютера приходит одним '
+            'потоком: если в сеансе включено «Звук системы» или «Звук микрофона», '
+            'он попадёт в запись, даже когда здесь выключен. Звук системы этого '
+            'компьютера включайте, только если звук сеанса идёт в наушники: иначе '
+            'он попадёт в запись дважды. Человек за тем компьютером видит, что '
+            'идёт запись.',
+            style: hint,
+          ).marginOnly(left: _kContentHMargin, top: 8),
+        ]),
+        _Card(title: 'Где лежат записи', children: [
+          SelectableText(dir, style: const TextStyle(fontSize: 13))
+              .marginOnly(left: _kContentHMargin),
+          Row(children: [
+            ElevatedButton(
+              onPressed: dir.isEmpty ? null : () => launchUrl(Uri.file(dir)),
+              child: const Text('Открыть папку'),
+            ).marginOnly(left: _kContentHMargin, top: 8),
+          ]),
+          Text('Файлы WebM открываются в браузере (Chrome, Edge) и в VLC.',
+                  style: hint)
+              .marginOnly(left: _kContentHMargin, top: 8),
         ]),
       ],
     ).marginOnly(bottom: _kListViewBottomMargin);

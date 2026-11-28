@@ -1193,6 +1193,7 @@ fn get_recorder(
             None
         };
         Recorder::new(RecorderContext {
+            audio: None,
             server: true,
             id: Config::get_id(),
             dir: crate::ui_interface::video_save_directory(root),

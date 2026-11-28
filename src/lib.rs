@@ -65,6 +65,8 @@ mod updater;
 
 #[cfg(windows)]
 mod rkz;
+#[cfg(windows)]
+pub mod rkz_record;
 
 mod ui_cm_interface;
 mod ui_interface;

@@ -1590,6 +1590,13 @@ pub mod connection_manager {
         fn file_transfer_log(&self, action: &str, log: &str) {
             self.push_event("cm_file_transfer_log", &[(action, log)]);
         }
+
+        fn rkz_recording(&self, id: i32, on: bool) {
+            self.push_event(
+                "rkz_recording",
+                &[("id", id.to_string()), ("on", on.to_string())],
+            );
+        }
     }
 
     impl FlutterHandler {

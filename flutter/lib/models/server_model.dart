@@ -532,6 +532,23 @@ class ServerModel with ChangeNotifier {
     }
   }
 
+  // rkz: connections whose controlling side records the screen, and until when the notice is big
+  final Set<int> rkzRecordingIds = {};
+  DateTime rkzNoticeUntil = DateTime.fromMillisecondsSinceEpoch(0);
+
+  void rkzOnRecording(Map<String, dynamic> evt) {
+    final id = int.tryParse('${evt['id']}') ?? -1;
+    if ('${evt['on']}' == 'true') {
+      rkzRecordingIds.add(id);
+      rkzNoticeUntil = DateTime.now().add(const Duration(seconds: 5));
+      if (!hideCm) windowOnTop(null);
+      Timer(const Duration(milliseconds: 5100), notifyListeners);
+    } else {
+      rkzRecordingIds.remove(id);
+    }
+    notifyListeners();
+  }
+
   void addConnection(Map<String, dynamic> evt) {
     try {
       final client = Client.fromJson(jsonDecode(evt["client"]));
