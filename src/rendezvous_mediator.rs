@@ -318,6 +318,13 @@ impl RendezvousMediator {
         }
         crate::hbbs_http::sync::start();
         #[cfg(target_os = "windows")]
+        {
+            // rkz: both the update check and the link to the panel depend on this; when they are
+            // silent, this line in the log tells why
+            let installed = crate::platform::is_installed();
+            log::info!("rkz: installed {}, server {}", installed, crate::is_server());
+        }
+        #[cfg(target_os = "windows")]
         if crate::platform::is_installed() && crate::is_server() {
             crate::updater::start_auto_update();
             crate::common::rkz_agent_start();

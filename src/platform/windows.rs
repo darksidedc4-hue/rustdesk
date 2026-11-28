@@ -3725,18 +3725,28 @@ reg add {subkey} /f /v EstimatedSize /t REG_DWORD /d {size}
     let cmds = format!(
         "
 chcp 65001
-sc stop {app_name}
-taskkill /F /IM {app_name}.exe{filter}
+echo %date% %time% update by pid {rkz_pid} >>\"%SystemRoot%\\Temp\\rkz-update.log\" 2>&1
+sc stop {app_name} >>\"%SystemRoot%\\Temp\\rkz-update.log\" 2>&1
+echo %time% stop %errorlevel% >>\"%SystemRoot%\\Temp\\rkz-update.log\" 2>&1
+taskkill /F /IM {app_name}.exe{filter} >>\"%SystemRoot%\\Temp\\rkz-update.log\" 2>&1
+echo %time% kill %errorlevel% >>\"%SystemRoot%\\Temp\\rkz-update.log\" 2>&1
 {reg_cmd}
 {rkz_names}
+echo %time% names >>\"%SystemRoot%\\Temp\\rkz-update.log\" 2>&1
 {copy_exe}
+echo %time% copy %errorlevel% >>\"%SystemRoot%\\Temp\\rkz-update.log\" 2>&1
 {rename_exe}
 {remove_meta_toml}
+echo %time% files >>\"%SystemRoot%\\Temp\\rkz-update.log\" 2>&1
 {restore_service_cmd}
+echo %time% start %errorlevel% >>\"%SystemRoot%\\Temp\\rkz-update.log\" 2>&1
 {uninstall_printer_cmd}
 {install_printer_cmd}
+sc query {app_name} >>\"%SystemRoot%\\Temp\\rkz-update.log\" 2>&1
+echo %time% end >>\"%SystemRoot%\\Temp\\rkz-update.log\" 2>&1
 {sleep}
     ",
+        rkz_pid = get_current_pid(),
         app_name = app_name,
         rkz_names = if is_msi == Some(false) {
             format!(
@@ -3809,9 +3819,22 @@ taskkill /F /IM {app_name}.exe{filter}
         }),
     };
 
-    run_cmds(cmds, debug, "update")?;
+    let rkz_ran = run_cmds(cmds, debug, "update");
+    log::info!("rkz: update steps finished: {:?}", rkz_ran);
 
     std::thread::sleep(std::time::Duration::from_millis(2000));
+    // rkz: the service that was running before the update must run after it. If it does not (the
+    // steps were cut short), it is started here once more: a computer nobody can reach is worse
+    // than an update that did not take.
+    if is_service_running && !is_self_service_running() {
+        log::warn!("rkz: the service is not running after the update, starting it");
+        let out = std::process::Command::new("sc")
+            .args(["start", app_name.as_str()])
+            .creation_flags(winapi::um::winbase::CREATE_NO_WINDOW)
+            .output();
+        log::info!("rkz: sc start: {:?}", out.map(|o| o.status));
+    }
+    rkz_ran?;
     log::info!("Update completed.");
 
     Ok(())
