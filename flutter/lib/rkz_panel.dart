@@ -1,10 +1,11 @@
-// rkz: what the program asks the company panel under the account it is logged in with:
-// a one-time pass instead of the shared password, who is connected to which computer,
-// and quick actions on the computer of the open session.
+// rkz: what the program asks the company panel: the one-time pass that opens a computer (there
+// are no passwords to type), who is connected to which computer, and quick actions on the
+// computer of the open session.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/material.dart';
 import 'package:bot_toast/bot_toast.dart';
 import 'package:get/get.dart';
 
@@ -18,13 +19,18 @@ final rkzBusy = <String, String>{}.obs;
 Future<dynamic> rkzPanel(String path, {Map<String, dynamic>? body}) async {
   final token = bind.mainGetLocalOption(key: 'access_token');
   if (token.isEmpty) return null;
+  return _rkzRequest(path, body: body, token: token);
+}
+
+Future<dynamic> _rkzRequest(String path,
+    {Map<String, dynamic>? body, String token = ''}) async {
   HttpClient? client;
   try {
     client = HttpClient()..connectionTimeout = const Duration(seconds: 2);
     final uri = Uri.parse('$kRkzPanelUrl$path');
     final req =
         body == null ? await client.getUrl(uri) : await client.postUrl(uri);
-    req.headers.set('Authorization', 'Bearer $token');
+    if (token.isNotEmpty) req.headers.set('Authorization', 'Bearer $token');
     if (body != null) {
       req.headers.contentType = ContentType.json;
       req.add(utf8.encode(jsonEncode(body)));
@@ -40,13 +46,80 @@ Future<dynamic> rkzPanel(String path, {Map<String, dynamic>? body}) async {
   }
 }
 
-/// A one-time pass for this computer, or null: then the usual password is asked.
-/// The panel gives a pass only for computers of the enterprise this account manages.
-Future<String?> rkzPass(String id) async {
-  final got = await rkzPanel('api/client/pass',
-      body: {'peer': id.replaceAll(' ', '')});
+/// What opens computer [id], and why nothing does when the first is empty. Computers are entered
+/// only through the panel: under an administrator's account (computers of its enterprise), or
+/// from a computer the panel gave the right to enter (all computers). The panel answers with a
+/// one-time pass, or, for a computer on an old build that knows no passes, with its password.
+Future<({String pass, String why})> rkzSecret(String id) async {
+  final peer = id.replaceAll(' ', '');
+  var why = 'Войдите в учётную запись: подключаться можно только под учёткой '
+      'администратора или с компьютера, которому в панели дано право входа.';
+  if (bind.mainGetLocalOption(key: 'access_token').isNotEmpty) {
+    final got = await rkzPanel('api/client/pass', body: {'peer': peer});
+    final pass = got is Map ? '${got['pass'] ?? ''}' : '';
+    if (pass.isNotEmpty) return (pass: pass, why: '');
+    if (got is Map && '${got['why'] ?? ''}'.isNotEmpty) why = '${got['why']}';
+  }
+  // without an account, or when the account may not: as this computer
+  final got = await _rkzRequest('api/machine/pass', body: {
+    'peer': peer,
+    'id': await bind.mainGetMyId(),
+    'uuid': await bind.mainGetUuid(),
+  });
   final pass = got is Map ? '${got['pass'] ?? ''}' : '';
-  return pass.isEmpty ? null : pass;
+  if (pass.isNotEmpty) return (pass: pass, why: '');
+  if (got == null) why = 'Панель не отвечает, пропуск взять негде.';
+  return (pass: '', why: why);
+}
+
+/// A one-time pass for this computer, or null. Asked before a session starts, so that it starts
+/// already logged in.
+Future<String?> rkzPass(String id) async {
+  final got = await rkzSecret(id);
+  return got.pass.isEmpty ? null : got.pass;
+}
+
+final _rkzAsked = <String, DateTime>{};
+
+/// The computer of a session asks for a password. Nobody types one: the panel gives a pass to
+/// whoever may enter. A second request right after the first means the pass was refused; then
+/// the person is told there is no access, and no password field is offered.
+Future<void> rkzLoginByPanel(
+    SessionID sessionId, String peerId, OverlayDialogManager dm) async {
+  final key = sessionId.toString();
+  final last = _rkzAsked[key];
+  final again = last != null &&
+      DateTime.now().difference(last) < const Duration(seconds: 30);
+  _rkzAsked[key] = DateTime.now();
+  var why = 'Компьютер не принял пропуск из панели.';
+  if (!again) {
+    dm.dismissAll();
+    dm.showLoading('Беру пропуск из панели…', onCancel: closeConnection);
+    final got = await rkzSecret(peerId);
+    dm.dismissAll();
+    if (got.pass.isNotEmpty) {
+      bind.sessionLogin(
+          sessionId: sessionId,
+          osUsername: '',
+          osPassword: '',
+          password: got.pass,
+          remember: false);
+      return;
+    }
+    why = got.why;
+  }
+  _rkzAsked.remove(key);
+  dm.dismissAll();
+  dm.show((setState, close, context) => CustomAlertDialog(
+        title: const Text('Нет доступа'),
+        content: Text(why),
+        actions: [
+          dialogButton('Закрыть', onPressed: () {
+            close();
+            closeConnection();
+          }),
+        ],
+      ));
 }
 
 Future<void> rkzRefreshBusy() async {

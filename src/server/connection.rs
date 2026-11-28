@@ -3077,10 +3077,9 @@ impl Connection {
                 if !res {
                     return true;
                 }
-                // rkz: a password this computer does not know may be a one-time pass from the panel
-                if !(self.validate_password(allow_logon_screen_password)
-                    || self.rkz_pass_ok().await)
-                {
+                // rkz: this computer is entered only with a one-time pass from the panel. No password
+                // is accepted, the permanent one included.
+                if !self.rkz_pass_ok().await {
                     self.update_failure_with_scope(failure, false, 0, FailureScope::Default);
                     self.check_update_temporary_password(false);
                     self.send_login_error(crate::client::LOGIN_MSG_PASSWORD_WRONG)
@@ -7919,7 +7918,7 @@ pub fn rkz_conns() -> Vec<(String, String)> {
 
 impl Connection {
     // rkz: an admin connects with a one-time pass the panel issued for this computer a moment ago.
-    // The panel is asked only after the usual password did not fit, and its answer is signed.
+    // The panel's answer is signed.
     async fn rkz_pass_ok(&mut self) -> bool {
         #[cfg(windows)]
         {

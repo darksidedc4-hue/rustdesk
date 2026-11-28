@@ -1070,7 +1070,7 @@ pub fn rkz_agent_start() {
 }
 
 // rkz: our own release line. VERSION stays the upstream one, peers use it to decide what the other side supports.
-pub(crate) const RKZ_RELEASE: &str = "1.9.20";
+pub(crate) const RKZ_RELEASE: &str = "1.9.21";
 
 pub fn check_software_update() {
     // rkz: no "new version" card in the window, the service updates silently.
@@ -2534,6 +2534,11 @@ pub fn load_custom_client() {
         "verification-method".to_owned(),
         "use-permanent-password".to_owned(),
     );
+    // rkz: nobody at the computer lets a connection in by a click; only a pass from the panel opens it
+    config::OVERWRITE_SETTINGS
+        .write()
+        .unwrap()
+        .insert("approve-mode".to_owned(), "password".to_owned());
     // rkz: these are always on, the same on every computer. The settings page shows them ticked
     // and greyed. Without this the direct-connection ones are off with a private server.
     // rkz: what stands on the General, Security, Network and Printer pages is fixed for everyone or set

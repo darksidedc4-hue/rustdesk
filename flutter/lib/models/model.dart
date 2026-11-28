@@ -918,12 +918,11 @@ class FfiModel with ChangeNotifier {
       parent.target?.inputModel.setRelativeMouseMode(false);
     }
 
-    if (type == 're-input-password') {
-      wrongPasswordDialog(sessionId, dialogManager, type, title, text);
+    // rkz: no password is typed anywhere: the panel gives a pass, see rkzLoginByPanel
+    if (type == 're-input-password' || type == 'input-password') {
+      rkzLoginByPanel(sessionId, peerId, dialogManager);
     } else if (type == 'input-2fa') {
       enter2FaDialog(sessionId, dialogManager);
-    } else if (type == 'input-password') {
-      enterPasswordDialog(sessionId, dialogManager);
     } else if (type == 'terminal-admin-login' ||
         type == 'terminal-admin-login-request-approval') {
       enterUserLoginDialog(sessionId, dialogManager, 'terminal-admin-login-tip',
