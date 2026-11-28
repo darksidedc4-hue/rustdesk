@@ -1759,7 +1759,6 @@ class _DisplayMenuState extends State<_DisplayMenu> {
         viewStyle(customPercent: _customPercent),
         scrollStyle(state, colorScheme),
         imageQuality(),
-        codec(),
         if (ffi.connType == ConnType.defaultConn)
           _ResolutionsMenu(
             id: widget.id,
@@ -2578,7 +2577,6 @@ class _KeyboardMenu extends StatelessWidget {
         menuChildrenGetter: (_) => [
               keyboardMode(),
               localKeyboardType(),
-              inputSource(),
               Divider(),
               viewMode(),
               if ([kPeerPlatformWindows, kPeerPlatformMacOS, kPeerPlatformLinux]
@@ -2586,7 +2584,6 @@ class _KeyboardMenu extends StatelessWidget {
                 showMyCursor(),
               Divider(),
               ...toolbarToggles(),
-              ...mouseSpeed(),
               ...mobileActions(),
             ]);
   }
@@ -2615,7 +2612,6 @@ class _KeyboardMenu extends StatelessWidget {
     }(), hasData: (data) {
       final groupValue = data as String;
       List<InputModeMenu> modes = [
-        InputModeMenu(key: kKeyLegacyMode, menu: 'Legacy mode'),
         InputModeMenu(key: kKeyMapMode, menu: 'Map mode'),
         InputModeMenu(key: kKeyTranslateMode, menu: 'Translate mode'),
       ];

@@ -476,7 +476,8 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
     );
   }
   // osPassword
-  if (isDefaultConn && perms['keyboard'] != false) {
+  // rkz: removed: administrators keep no Windows passwords of the people they help
+  if (kRkzRemoved && isDefaultConn && perms['keyboard'] != false) {
     v.add(
       TTextMenu(
         child: Row(children: [
@@ -597,7 +598,8 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
     );
   }
   // note
-  if (isDefaultConn && !bind.isDisableAccount()) {
+  // rkz: removed: the note goes to the audit of the paid server, ours keeps none
+  if (kRkzRemoved && isDefaultConn && !bind.isDisableAccount()) {
     v.add(
       TTextMenu(
           child: Text(translate('Note')),
@@ -701,7 +703,9 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
         actionId: kShortcutActionToggleBlockInput));
   }
   // switchSides
-  if (isDefaultConn &&
+  // rkz: removed: it hands the administrator's own computer over to the person on the other side
+  if (kRkzRemoved &&
+      isDefaultConn &&
       isDesktop &&
       ffiModel.keyboard &&
       pi.platform != kPeerPlatformAndroid &&
@@ -1040,7 +1044,9 @@ Future<List<TToggleMenu>> toolbarCursor(
   }
   // zoom cursor
   final viewStyle = await bind.sessionGetViewStyle(sessionId: sessionId) ?? '';
-  if (!isMobile &&
+  // rkz: hidden, the cursor keeps its size (fixed in client.rs)
+  if (kRkzRemoved &&
+      !isMobile &&
       pi.platform != kPeerPlatformAndroid &&
       viewStyle != kRemoteViewStyleOriginal) {
     final option = 'zoom-cursor';
@@ -1104,7 +1110,10 @@ Future<List<TToggleMenu>> toolbarDisplayToggle(
   final isSupportIfPeer_1_2_4 = versionCmp(pi.version, '1.2.4') >= 0 &&
       bind.mainHasFileClipboard() &&
       pi.platformAdditions.containsKey(kPlatformAdditionsHasFileClipboard);
-  if (isDefaultConn &&
+  // rkz: hidden, files are always copied through the clipboard (fixed in client.rs): dropping files
+  // on the remote screen works that way
+  if (kRkzRemoved &&
+      isDefaultConn &&
       ffiModel.keyboard &&
       perms['file'] != false &&
       (isSupportIfPeer_1_2_3 || isSupportIfPeer_1_2_4)) {
@@ -1368,7 +1377,9 @@ List<TToggleMenu> toolbarKeyboardToggles(FFI ffi) {
   // Wayland is not supported due to cursor warping limitations.
   // Mobile: This option is now in GestureHelp widget, shown only when joystick is visible.
   final isWayland = isDesktop && isLinux && bind.mainCurrentIsWayland();
-  if (isDesktop &&
+  // rkz: removed: the relative mouse mode is for games
+  if (kRkzRemoved &&
+      isDesktop &&
       isDefaultConn &&
       !isWeb &&
       !isWayland &&
@@ -1390,7 +1401,8 @@ List<TToggleMenu> toolbarKeyboardToggles(FFI ffi) {
   }
 
   // reverse mouse wheel
-  if (ffiModel.keyboard) {
+  // rkz: removed, the wheel scrolls as usual (fixed in client.rs)
+  if (kRkzRemoved && ffiModel.keyboard) {
     var optionValue =
         bind.sessionGetReverseMouseWheelSync(sessionId: sessionId) ?? '';
     if (optionValue == '') {
@@ -1410,7 +1422,8 @@ List<TToggleMenu> toolbarKeyboardToggles(FFI ffi) {
   }
 
   // swap left right mouse
-  if (ffiModel.keyboard) {
+  // rkz: removed, the buttons stay as they are (fixed in client.rs)
+  if (kRkzRemoved && ffiModel.keyboard) {
     final option = 'swap-left-right-mouse';
     final value =
         bind.sessionGetToggleOptionSync(sessionId: sessionId, arg: option);

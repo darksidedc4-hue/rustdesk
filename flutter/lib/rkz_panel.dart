@@ -200,3 +200,6 @@ void rkzTransportResult(
           'Подключено ${rkzTransportName(streamType, direct)}.',
       duration: const Duration(seconds: 7));
 }
+
+/// Guards the session menu items the owner had removed (make_menu.py). False: they are not shown.
+const bool kRkzRemoved = false;

@@ -1070,7 +1070,7 @@ pub fn rkz_agent_start() {
 }
 
 // rkz: our own release line. VERSION stays the upstream one, peers use it to decide what the other side supports.
-pub(crate) const RKZ_RELEASE: &str = "1.9.22";
+pub(crate) const RKZ_RELEASE: &str = "1.9.23";
 
 pub fn check_software_update() {
     // rkz: no "new version" card in the window, the service updates silently.
@@ -2534,6 +2534,11 @@ pub fn load_custom_client() {
         "verification-method".to_owned(),
         "use-permanent-password".to_owned(),
     );
+    // rkz: the input source is not offered in the session menu: always the first one
+    config::OVERWRITE_LOCAL_SETTINGS
+        .write()
+        .unwrap()
+        .insert("input-source".to_owned(), "Input source 1".to_owned());
     // rkz: nobody at the computer lets a connection in by a click; only a pass from the panel opens it
     config::OVERWRITE_SETTINGS
         .write()

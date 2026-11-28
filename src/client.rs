@@ -400,6 +400,21 @@ fn tcp_punch_allowed() -> bool {
             || crate::get_webrtc_enabled())
 }
 
+// rkz: what the session menu no longer shows is held at one value, whatever was saved for this
+// computer before: files are copied through the clipboard, the codec is chosen by itself, the
+// cursor is not zoomed, the mouse works as usual and the keyboard is never in the legacy mode.
+fn rkz_fixed_session_options(config: &mut PeerConfig) {
+    config.enable_file_copy_paste.v = true;
+    config.reverse_mouse_wheel = "N".to_owned();
+    config.trackpad_speed = 100;
+    if config.keyboard_mode == "legacy" {
+        config.keyboard_mode = "map".to_owned();
+    }
+    for k in ["zoom-cursor", "swap-left-right-mouse", "codec-preference"] {
+        config.options.remove(k);
+    }
+}
+
 impl Client {
     const CLIENT_CLIPBOARD_NAME: &'static str = "client-clipboard";
 
@@ -3118,7 +3133,9 @@ impl LoginConfigHandler {
     /// Load [`PeerConfig`].
     pub fn load_config(&self) -> PeerConfig {
         debug_assert!(self.id.len() > 0);
-        PeerConfig::load(&self.id)
+        let mut config = PeerConfig::load(&self.id);
+        rkz_fixed_session_options(&mut config);
+        config
     }
 
     /// Save a [`PeerConfig`] into the handler.
