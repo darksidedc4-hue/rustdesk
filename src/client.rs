@@ -349,6 +349,35 @@ static UDP_UAT_ERR_LOG: LogThrottle = LogThrottle::new(ICE_LOG_INTERVAL);
 static UNEXPECTED_ICE_LOG: LogThrottle = LogThrottle::new(ICE_LOG_INTERVAL);
 static PENDING_ICE_FULL_LOG: LogThrottle = LogThrottle::new(ICE_LOG_INTERVAL);
 
+// rkz: the way of connecting chosen in settings ("Connection"): auto, tcp, udp, ipv6, webrtc or
+// relay. It governs the connections this program starts. How this computer answers incoming ones
+// stays with the ordinary switches, so a computer is reachable whatever its user chose here.
+// The choice is held per connection attempt: sessions in neighbouring tabs connect at the same
+// time, and one of them falling back to "auto" must not change the rules for the other.
+tokio::task_local! {
+    static RKZ_TRANSPORT: String;
+}
+
+// What a single chosen transport ends with when it did not connect. `Client::start` reads it.
+const RKZ_TRANSPORT_FAILED: &str = "rkz: the chosen transport did not connect";
+
+fn rkz_transport() -> String {
+    RKZ_TRANSPORT.try_with(|m| m.clone()).unwrap_or_default()
+}
+
+fn rkz_single(mode: &str) -> bool {
+    matches!(mode, "tcp" | "udp" | "ipv6" | "webrtc")
+}
+
+fn rkz_allows(name: &str, enabled: bool) -> bool {
+    let mode = rkz_transport();
+    if rkz_single(&mode) {
+        mode == name
+    } else {
+        enabled
+    }
+}
+
 fn request_allows_tcp_punch(webrtc_sdp_offer: &str) -> bool {
     // WebRTC trickle ICE retains the rendezvous socket as its signaling bridge. Only a request
     // without an offer may close that socket and reuse its local address for TCP punching.
@@ -361,6 +390,10 @@ fn request_allows_tcp_punch(webrtc_sdp_offer: &str) -> bool {
 /// materialize (no public v6 address, offerer setup error) leaves this alone, because the
 /// relay fallback already covers a round that ends up with no usable direct transport.
 fn tcp_punch_allowed() -> bool {
+    let mode = rkz_transport();
+    if rkz_single(&mode) {
+        return mode == "tcp";
+    }
     crate::get_tcp_punch_enabled()
         || !(crate::get_udp_punch_enabled()
             || crate::get_ipv6_punch_enabled()
@@ -390,7 +423,34 @@ impl Client {
         debug_assert!(peer == interface.get_id());
         interface.update_direct(None);
         interface.update_received(false);
-        match Self::_start(peer, key, token, conn_type, interface.clone()).await {
+        // rkz: the transport chosen in settings. A peer named by its address is reached by plain
+        // TCP whatever is chosen, so the choice does not apply to it.
+        let mut rkz_mode = LocalConfig::get_option("rkz-transport");
+        if hbb_common::is_ip_str(peer) || hbb_common::is_domain_port_str(peer) {
+            rkz_mode.clear();
+        }
+        let mut rkz_res = RKZ_TRANSPORT
+            .scope(
+                rkz_mode.clone(),
+                Self::_start(peer, key, token, conn_type, interface.clone()),
+            )
+            .await;
+        // The chosen transport did not connect: the session window says so, and the connection
+        // is made the way "auto" makes it. A connection that came up some other way (the other
+        // side asked for the relay) is kept as it is and reported the same.
+        let mut rkz_failed = matches!(&rkz_res, Err(e) if e.to_string() == RKZ_TRANSPORT_FAILED);
+        if rkz_failed {
+            rkz_res = Self::_start(peer, key, token, conn_type, interface.clone()).await;
+        } else if rkz_single(&rkz_mode) {
+            rkz_failed = matches!(&rkz_res, Ok(x) if !x.0 .4.eq_ignore_ascii_case(&rkz_mode));
+        }
+        interface.get_lch().write().unwrap().rkz_transport_failed = if rkz_failed {
+            log::info!("rkz: transport {} did not carry the connection", rkz_mode);
+            rkz_mode.clone()
+        } else {
+            String::new()
+        };
+        match rkz_res {
             Err(err) => {
                 let err_str = err.to_string();
                 if err_str.starts_with("Failed") {
@@ -404,7 +464,7 @@ impl Client {
                 if x.2 {
                     let direct_failures = interface.get_lch().read().unwrap().direct_failures;
                     let direct = x.0 .1;
-                    if !interface.is_force_relay() && (direct_failures == 0) != direct {
+                    if !interface.is_force_relay() && rkz_mode != "relay" && (direct_failures == 0) != direct {
                         let n = if direct { 0 } else { 1 };
                         log::info!("direct_failures updated to {}", n);
                         interface.get_lch().write().unwrap().set_direct_failure(n);
@@ -491,7 +551,7 @@ impl Client {
 
         // Same relay gate as the v6 socket below: under any forced relay the v6 punch cannot
         // be used, so probing v6 reachability is wasted work on every such connection.
-        if crate::get_ipv6_punch_enabled() && !interface.is_force_relay() {
+        if rkz_allows("ipv6", crate::get_ipv6_punch_enabled()) && !interface.is_force_relay() {
             crate::test_ipv6().await;
         }
 
@@ -499,7 +559,7 @@ impl Client {
         let udp =
         // no need to care about multiple rendezvous servers case, since it is acutally not used any more.
         // Shared state for UDP NAT test result
-        if crate::get_udp_punch_enabled() && !interface.is_force_relay() {
+        if rkz_allows("udp", crate::get_udp_punch_enabled()) && !interface.is_force_relay() {
             if let Ok((socket, addr)) = new_direct_udp_for_unverified(&rendezvous_server).await {
                 let udp_port = Arc::new(Mutex::new(0));
                 let up_cloned = udp_port.clone();
@@ -517,7 +577,7 @@ impl Client {
         };
         // Under force-relay a direct IPv6 path is not allowed, so don't bind the v6 socket;
         // the controlled side likewise skips v6 when relaying.
-        let ipv6 = if crate::get_ipv6_punch_enabled() && !interface.is_force_relay() {
+        let ipv6 = if rkz_allows("ipv6", crate::get_ipv6_punch_enabled()) && !interface.is_force_relay() {
             crate::get_ipv6_socket().await
         } else {
             None
@@ -610,7 +670,7 @@ impl Client {
     /// Relay-only ICE can then gather nothing. WebSocket does not: it tunnels only the signaling
     /// and relay legs, so the offer keeps full ICE and direct is exactly what it is there for.
     fn should_create_webrtc_offerer(interface: &impl Interface) -> bool {
-        if !crate::get_webrtc_enabled() {
+        if !rkz_allows("webrtc", crate::get_webrtc_enabled()) {
             return false;
         }
         if Config::is_proxy() {
@@ -1550,6 +1610,11 @@ impl Client {
         // the relay requirement, and under ws-forced relay a direct full-ICE connection is the
         // preferred outcome, not a violation.
         if (interface.is_force_relay() && typ != "WebRTC") || conn.is_err() {
+            // rkz: one transport was chosen and it did not connect. No relay on its behalf:
+            // `Client::start` tells the user and connects the usual way.
+            if conn.is_err() && rkz_single(&rkz_transport()) {
+                bail!(RKZ_TRANSPORT_FAILED);
+            }
             if !relay_server.is_empty() {
                 let switch_code = interface.get_switch_code();
                 conn = Self::request_relay(
@@ -2861,6 +2926,8 @@ pub struct LoginConfigHandler {
     // reconnect before the real reboot disconnect.
     restart_remote_device_at: Option<Instant>,
     pub force_relay: bool,
+    // rkz: the transport chosen in settings when it did not carry this connection, else empty
+    pub rkz_transport_failed: String,
     // force_relay minus the WebSocket transport. ws forces relay for classic punching but says
     // nothing about ICE, so every WebRTC decision keys off this: policy means Relay-only ICE,
     // transport may still go direct.
@@ -4962,7 +5029,7 @@ pub trait Interface: Send + Clone + 'static + Sized {
     }
 
     fn is_force_relay(&self) -> bool {
-        self.get_lch().read().unwrap().force_relay
+        self.get_lch().read().unwrap().force_relay || rkz_transport() == "relay"
     }
 
     fn is_policy_relay(&self) -> bool {

@@ -56,6 +56,7 @@ enum SettingsTabKey {
   safety,
   network,
   display,
+  connection,
   account,
   printer,
   about,
@@ -74,6 +75,7 @@ class DesktopSettingPage extends StatefulWidget {
     if (!bind.isDisableSettings() &&
         bind.mainGetBuildinOption(key: kOptionHideNetworkSetting) != 'Y')
       SettingsTabKey.network,
+    SettingsTabKey.connection,
     if (!bind.isDisableAccount()) SettingsTabKey.account,
     if (isWindows &&
         !bind.isDisableSettings() &&
@@ -202,6 +204,10 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
           settingTabs.add(_TabInfo(tab, 'Display',
               Icons.desktop_windows_outlined, Icons.desktop_windows));
           break;
+        case SettingsTabKey.connection:
+          settingTabs.add(
+              _TabInfo(tab, 'Подключение', Icons.link_outlined, Icons.link));
+          break;
         case SettingsTabKey.account:
           settingTabs.add(
               _TabInfo(tab, 'Account', Icons.person_outline, Icons.person));
@@ -234,6 +240,9 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
           break;
         case SettingsTabKey.display:
           children.add(const _Display());
+          break;
+        case SettingsTabKey.connection:
+          children.add(const _RkzConnection());
           break;
         case SettingsTabKey.account:
           children.add(const _Account());
@@ -2543,6 +2552,50 @@ class __PrinterState extends State<_Printer> {
         enabled: printerOptions.action != kValuePrinterIncomingJobDismiss,
       )
     ]);
+  }
+}
+
+// rkz: способ подключения. Действует на подключения с этого компьютера.
+class _RkzConnection extends StatefulWidget {
+  const _RkzConnection({Key? key}) : super(key: key);
+
+  @override
+  State<_RkzConnection> createState() => _RkzConnectionState();
+}
+
+class _RkzConnectionState extends State<_RkzConnection> {
+  @override
+  Widget build(BuildContext context) {
+    var current = bind.mainGetLocalOption(key: kRkzTransportOption);
+    if (!rkzTransports.containsKey(current)) current = 'auto';
+    onChanged(String value) async {
+      await bind.mainSetLocalOption(
+          key: kRkzTransportOption, value: value == 'auto' ? '' : value);
+      setState(() {});
+    }
+
+    final scrollController = ScrollController();
+    return ListView(
+      controller: scrollController,
+      children: [
+        _Card(title: 'Способ подключения', children: [
+          for (final e in rkzTransports.entries)
+            _Radio<String>(context,
+                value: e.key,
+                groupValue: current,
+                label: e.value,
+                onChanged: onChanged),
+          Text(
+            'Выбор действует на подключения с этого компьютера. Если выбранным '
+            'способом подключиться не получится, программа скажет об этом и '
+            'подключится обычным порядком. Каким способом идёт сеанс, написано '
+            'на его вкладке.',
+            style: TextStyle(
+                fontSize: 13, color: Theme.of(context).hintColor),
+          ).marginOnly(left: _kContentHMargin, top: 8),
+        ]),
+      ],
+    ).marginOnly(bottom: _kListViewBottomMargin);
   }
 }
 

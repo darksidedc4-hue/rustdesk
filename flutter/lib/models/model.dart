@@ -344,8 +344,12 @@ class FfiModel with ChangeNotifier {
       } else if (name == 'sync_platform_additions') {
         handlePlatformAdditions(evt, sessionId, peerId);
       } else if (name == 'connection_ready') {
+        // rkz: вместе со способом может прийти тот, что выбран в настройках и не сработал
+        final rkzType = (evt['stream_type'] ?? '').toString().split('|');
         setConnectionType(peerId, evt['secure'] == 'true',
-            evt['direct'] == 'true', evt['stream_type'] ?? '');
+            evt['direct'] == 'true', rkzType[0]);
+        rkzTransportResult(peerId, rkzType.length > 1 ? rkzType[1] : '',
+            rkzType[0], evt['direct'] == 'true');
         resetRestartReconnectState();
       } else if (name == 'switch_display') {
         // switch display is kept for backward compatibility

@@ -5,6 +5,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:bot_toast/bot_toast.dart';
 import 'package:get/get.dart';
 
 import 'common.dart';
@@ -79,4 +80,50 @@ Future<void> rkzQuickAction(String id, String kind, String title) async {
     }
   }
   showToast('$title: компьютер не ответил за минуту');
+}
+
+// ---------------------------------------------------------------- способ подключения
+
+/// Настройка «Подключение»: какой способ пробует программа, когда подключается сама.
+const String kRkzTransportOption = 'rkz-transport';
+
+/// Способы в том порядке, в каком их показывают настройки.
+const Map<String, String> rkzTransports = {
+  'auto': 'Авто: все способы сразу, берётся первый удачный',
+  'tcp': 'Напрямую, TCP',
+  'udp': 'Напрямую, UDP',
+  'webrtc': 'WebRTC',
+  'ipv6': 'IPv6',
+  'relay': 'Через сервер',
+};
+
+/// Способ, которым идёт сеанс, словами для вкладки.
+String rkzTransportName(String streamType, bool direct) {
+  if (streamType == 'Relay' || streamType == 'WebSocket') return 'через сервер';
+  if (streamType.isEmpty) return direct ? 'напрямую' : 'через сервер';
+  return direct ? 'напрямую, $streamType' : '$streamType, через сервер';
+}
+
+/// Машины, к которым выбранным в настройках способом подключиться не получилось: ID и название способа.
+final rkzTransportMiss = <String, String>{}.obs;
+
+/// Приписка к способу на вкладке сеанса, пока сеанс идёт не тем способом, который выбран.
+String rkzTransportMissNote(String peerId) {
+  final name = rkzTransportMiss[peerId];
+  return name == null ? '' : ' (способ «$name» не сработал)';
+}
+
+/// Итог подключения: [chosen] не пуст, когда выбранный в настройках способ не сработал и сеанс пошёл другим.
+void rkzTransportResult(
+    String peerId, String chosen, String streamType, bool direct) {
+  if (chosen.isEmpty) {
+    rkzTransportMiss.remove(peerId);
+    return;
+  }
+  final name = (rkzTransports[chosen] ?? chosen).split(':').first;
+  rkzTransportMiss[peerId] = name;
+  BotToast.showText(
+      text: 'Способом «$name» подключиться не получилось. '
+          'Подключено ${rkzTransportName(streamType, direct)}.',
+      duration: const Duration(seconds: 7));
 }

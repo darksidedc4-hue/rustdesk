@@ -188,6 +188,13 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
                     height: themeConf.iconSize,
                   ).paddingOnly(right: 5),
                 ),
+                // rkz: способ, которым сеанс идёт на самом деле
+                Text(
+                  rkzTransportName(connectionType.stream_type.value, direct) +
+                      rkzTransportMissNote(key),
+                  style: TextStyle(
+                      fontSize: 11, color: Theme.of(context).hintColor),
+                ).paddingOnly(right: 6),
                 label,
                 unreadMessageCountBuilder(UnreadChatCountState.find(key))
                     .marginOnly(left: 4),

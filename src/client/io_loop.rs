@@ -235,8 +235,17 @@ impl<T: InvokeUiSession> Remote<T> {
                 } else {
                     stream_type
                 };
+                // rkz: when the transport chosen in settings did not carry this connection, its
+                // name travels with the type, and the session window tells the user
+                let rkz_failed =
+                    std::mem::take(&mut self.handler.lc.write().unwrap().rkz_transport_failed);
+                let rkz_type = if rkz_failed.is_empty() {
+                    stream_type.to_owned()
+                } else {
+                    format!("{}|{}", stream_type, rkz_failed)
+                };
                 self.handler
-                    .set_connection_type(is_secured, direct, stream_type); // flutter -> connection_ready
+                    .set_connection_type(is_secured, direct, &rkz_type); // flutter -> connection_ready
                 if !is_secured
                     && !crate::common::is_direct_ip_access(&self.handler.get_id())
                     && !client::confirm_insecure_connection(&self.handler, &mut self.receiver).await

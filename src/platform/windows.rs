@@ -3549,6 +3549,15 @@ fn get_directory_size_kb(path: &str) -> u64 {
     total_size / 1024
 }
 
+// rkz: a program that got here by self-update keeps the shortcuts of its first installation.
+// The update gives them the name the installer gives. An MSI installation is left alone: its
+// shortcuts belong to the package, and the package names them.
+const RKZ_RENAME_SHORTCUTS: &str = r#"if exist "%PUBLIC%\Desktop\RustDesk.lnk" move /Y "%PUBLIC%\Desktop\RustDesk.lnk" "%PUBLIC%\Desktop\РКЗ Desk.lnk"
+if exist "%ProgramData%\Microsoft\Windows\Start Menu\Programs\RustDesk\RustDesk.lnk" md "%ProgramData%\Microsoft\Windows\Start Menu\Programs\РКЗ Desk" >nul 2>&1
+if exist "%ProgramData%\Microsoft\Windows\Start Menu\Programs\RustDesk\RustDesk.lnk" move /Y "%ProgramData%\Microsoft\Windows\Start Menu\Programs\RustDesk\RustDesk.lnk" "%ProgramData%\Microsoft\Windows\Start Menu\Programs\РКЗ Desk\РКЗ Desk.lnk"
+if exist "%ProgramData%\Microsoft\Windows\Start Menu\Programs\RustDesk\Uninstall RustDesk.lnk" move /Y "%ProgramData%\Microsoft\Windows\Start Menu\Programs\RustDesk\Uninstall RustDesk.lnk" "%ProgramData%\Microsoft\Windows\Start Menu\Programs\РКЗ Desk\Удалить РКЗ Desk.lnk"
+if exist "%ProgramData%\Microsoft\Windows\Start Menu\Programs\РКЗ Desk\РКЗ Desk.lnk" if exist "%ProgramData%\Microsoft\Windows\Start Menu\Programs\RustDesk" rd /s /q "%ProgramData%\Microsoft\Windows\Start Menu\Programs\RustDesk""#;
+
 pub fn update_me(debug: bool) -> ResultType<()> {
     let app_name = crate::get_app_name();
     let src_exe = std::env::current_exe()?.to_string_lossy().to_string();
@@ -3701,6 +3710,7 @@ chcp 65001
 sc stop {app_name}
 taskkill /F /IM {app_name}.exe{filter}
 {reg_cmd}
+{rkz_names}
 {copy_exe}
 {rename_exe}
 {remove_meta_toml}
@@ -3710,6 +3720,14 @@ taskkill /F /IM {app_name}.exe{filter}
 {sleep}
     ",
         app_name = app_name,
+        rkz_names = if is_msi == Some(false) {
+            format!(
+                "{}\nreg add {} /f /v DisplayName /t REG_SZ /d \"РКЗ Desk\"",
+                RKZ_RENAME_SHORTCUTS, subkey
+            )
+        } else {
+            "".to_owned()
+        },
         copy_exe = copy_exe_cmd(&src_exe, &exe, &path)?,
         rename_exe = rename_exe_cmd(&src_exe, &path)?,
         remove_meta_toml = remove_meta_toml_cmd(is_msi.unwrap_or(true), &path),
