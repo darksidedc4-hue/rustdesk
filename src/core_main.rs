@@ -265,7 +265,8 @@ pub fn core_main() -> Option<CoreMainAction> {
                         "Update failed!".to_string()
                     }
                     Ok(false) => "Update failed!".to_string(),
-                    Ok(true) => match platform::update_me(false) {
+                    // rkz: the swap is done by the guard, see rkz.rs GUARD
+                    Ok(true) => match crate::rkz::update_by_guard() {
                         Ok(_) => "Updated successfully!".to_string(),
                         Err(err) => {
                             log::error!("Failed with error: {err}");

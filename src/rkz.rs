@@ -801,33 +801,63 @@ pub fn service_check() {
 }
 
 /// The guard of remote access, a script of the system run by the task «RKZ Desk check» every 5
-/// minutes as SYSTEM. It does not run this program: 29.11 updates left computers without the program
-/// (the service stopped, the new one did not come), so the guard must work when the program itself
-/// cannot start. The service not running for a minute is started; one that cannot start gets back the
-/// program from before the last update (`rkz-prev`, kept by keep_previous). The wait of a minute lets a
-/// running update (seconds between stop and start) or a starting computer finish first.
+/// minutes as SYSTEM; this program runs nothing of it, everything is done by programs of Windows.
+/// 29.11 Kaspersky took the new program, unpacked a moment ago and running as SYSTEM, stopping the
+/// service and overwriting the program in Program Files for an attack: it stopped it and removed every
+/// program file it had written, the computers were left without the program. The same swap done by
+/// the Task Scheduler, cmd and robocopy went through (checked on the meeting room computer). So:
+/// - an update (`rkz-update.txt` names the folder of the new files, left by update_by_guard) is swapped
+///   here: the running program is kept in `rkz-prev`, the service stopped, the files copied, started;
+/// - a running service without a kept copy gets one (the first run after this version came);
+/// - a service not running for a minute is started (an update cut short, a service that died);
+/// - a service that does not run 30 seconds after its start gets back the kept program.
 const GUARD: &str = "@echo off\r\n\
+chcp 65001 >nul\r\n\
 rem ORKZ Desk: the remote access service must run. Made by the program, run by the task RKZ Desk check.\r\n\
 set \"LOG=%SystemRoot%\\Temp\\rkz-guard.log\"\r\n\
-sc query RustDesk | find \"RUNNING\" >nul && exit /b 0\r\n\
+set \"HERE=%~dp0\"\r\n\
+if exist \"%HERE%rkz-update.txt\" goto update\r\n\
+sc query RustDesk | find \"RUNNING\" >nul && goto keep\r\n\
 ping -n 61 127.0.0.1 >nul\r\n\
 sc query RustDesk | find \"RUNNING\" >nul && exit /b 0\r\n\
 echo %date% %time% the service is not running >>\"%LOG%\"\r\n\
-sc query RustDesk >nul 2>&1 || sc create RustDesk binpath= \"\\\"%~dp0RustDesk.exe\\\" --service\" start= auto DisplayName= \"RustDesk Service\" >>\"%LOG%\" 2>&1\r\n\
+sc query RustDesk >nul 2>&1 || sc create RustDesk binpath= \"\\\"%HERE%RustDesk.exe\\\" --service\" start= auto DisplayName= \"RustDesk Service\" >>\"%LOG%\" 2>&1\r\n\
 sc start RustDesk >>\"%LOG%\" 2>&1\r\n\
+goto check\r\n\
+:keep\r\n\
+if exist \"%HERE%rkz-prev\\librustdesk.dll\" exit /b 0\r\n\
+echo %date% %time% keeping a copy of the program >>\"%LOG%\"\r\n\
+robocopy \"%HERE%.\" \"%HERE%rkz-prev\" /E /XD \"%HERE%rkz-prev\" /XF rkz-guard.cmd rkz-update.txt /R:1 /W:1 /NP /NJH /NJS /NFL /NDL >>\"%LOG%\" 2>&1\r\n\
+exit /b 0\r\n\
+:update\r\n\
+set /p SRC=<\"%HERE%rkz-update.txt\"\r\n\
+del /f /q \"%HERE%rkz-update.txt\"\r\n\
+if not exist \"%SRC%\\librustdesk.dll\" (echo %date% %time% no update files in %SRC% >>\"%LOG%\" & exit /b 1)\r\n\
+echo %date% %time% update from %SRC% >>\"%LOG%\"\r\n\
+sc query RustDesk | find \"RUNNING\" >nul && robocopy \"%HERE%.\" \"%HERE%rkz-prev\" /MIR /XD \"%HERE%rkz-prev\" /XF rkz-guard.cmd rkz-update.txt /R:1 /W:1 /NP /NJH /NJS /NFL /NDL >>\"%LOG%\" 2>&1\r\n\
+sc stop RustDesk >>\"%LOG%\" 2>&1\r\n\
+for /l %%i in (1,1,20) do (sc query RustDesk | find \"STOPPED\" >nul && goto stopped & ping -n 2 127.0.0.1 >nul)\r\n\
+:stopped\r\n\
+taskkill /F /IM RustDesk.exe >>\"%LOG%\" 2>&1\r\n\
+robocopy \"%SRC%\" \"%HERE%.\" /E /R:3 /W:1 /NP /NJH /NJS /NFL /NDL >>\"%LOG%\" 2>&1\r\n\
+if errorlevel 8 (echo %date% %time% the files were not copied >>\"%LOG%\" & goto back)\r\n\
+echo %date% %time% files copied >>\"%LOG%\"\r\n\
+sc start RustDesk >>\"%LOG%\" 2>&1\r\n\
+:check\r\n\
 ping -n 31 127.0.0.1 >nul\r\n\
-sc query RustDesk | find \"RUNNING\" >nul && (echo %date% %time% started >>\"%LOG%\" & exit /b 0)\r\n\
-if not exist \"%~dp0rkz-prev\\RustDesk.exe\" (echo %date% %time% no previous program to put back >>\"%LOG%\" & exit /b 1)\r\n\
+sc query RustDesk | find \"RUNNING\" >nul && (echo %date% %time% running >>\"%LOG%\" & exit /b 0)\r\n\
+:back\r\n\
+if not exist \"%HERE%rkz-prev\\librustdesk.dll\" (echo %date% %time% no previous program to put back >>\"%LOG%\" & exit /b 1)\r\n\
 echo %date% %time% putting back the program from before the update >>\"%LOG%\"\r\n\
 taskkill /F /IM RustDesk.exe >>\"%LOG%\" 2>&1\r\n\
-xcopy \"%~dp0rkz-prev\" \"%~dp0.\" /Y /E /H /C /I /K /R /Q >>\"%LOG%\" 2>&1\r\n\
+robocopy \"%HERE%rkz-prev\" \"%HERE%.\" /E /R:3 /W:1 /NP /NJH /NJS /NFL /NDL >>\"%LOG%\" 2>&1\r\n\
 sc start RustDesk >>\"%LOG%\" 2>&1\r\n\
 ping -n 31 127.0.0.1 >nul\r\n\
 sc query RustDesk >>\"%LOG%\" 2>&1\r\n";
 
 /// Puts the guard next to the program in `dir` and (re)makes its task. The service does it at its
-/// start, the update before it stops anything (the task of the installer started this program, the
-/// service replaces it with the guard).
+/// start and an update before it leaves the swap to the guard (the task of the installer started
+/// this program, the service replaces it with the guard).
 pub fn guard(dir: &Path) {
     let script = dir.join("rkz-guard.cmd");
     if std::fs::read(&script).ok().as_deref() != Some(GUARD.as_bytes()) {
@@ -858,34 +888,27 @@ pub fn guard(dir: &Path) {
     log::info!("rkz: the guard task: {:?}", made.map(|o| o.status.code()));
 }
 
-/// Keeps the program as it is in `dir` in `dir\rkz-prev` before an update replaces it: the guard
-/// puts it back when the updated program cannot start.
-pub fn keep_previous(dir: &Path) {
-    fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
-        std::fs::create_dir_all(to)?;
-        for e in std::fs::read_dir(from)? {
-            let e = e?;
-            if e.file_name() == "rkz-prev" {
-                continue;
-            }
-            if e.file_type()?.is_dir() {
-                copy(&e.path(), &to.join(e.file_name()))?;
-            } else {
-                std::fs::copy(e.path(), to.join(e.file_name()))?;
-            }
-        }
-        Ok(())
+/// `--update` of the new program, unpacked by its package next to this file: it leaves the swap to the
+/// guard (see GUARD) and does nothing an antivirus could take for an attack, it only writes where the
+/// new files are and wakes the guard.
+pub fn update_by_guard() -> ResultType<()> {
+    let (_, path, _, _) = crate::platform::get_install_info();
+    let dir = PathBuf::from(&path);
+    let exe = std::env::current_exe()?;
+    let Some(src) = exe.parent() else {
+        hbb_common::bail!("the new program has no folder: {}", exe.display());
+    };
+    guard(&dir);
+    if !dir.join("rkz-guard.cmd").exists() {
+        hbb_common::bail!("the guard is not in {}", dir.display());
     }
-    let prev = dir.join("rkz-prev");
-    let _ = std::fs::remove_dir_all(&prev);
-    match copy(dir, &prev) {
-        Ok(()) => log::info!("rkz: the program before the update is kept in {}", prev.display()),
-        Err(e) => {
-            // a half copy would put back a broken program
-            let _ = std::fs::remove_dir_all(&prev);
-            log::warn!("rkz: the program before the update is not kept: {}", e);
-        }
-    }
+    std::fs::write(dir.join("rkz-update.txt"), format!("{}\r\n", src.display()))?;
+    let run = Command::new("schtasks")
+        .args(["/run", "/tn", "RKZ Desk check"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    log::info!("rkz: the update from {} is left to the guard: {:?}", src.display(), run.map(|o| o.status.code()));
+    Ok(())
 }
 
 /// The end of a log of the system for the card of this computer: what the last update and the guard
