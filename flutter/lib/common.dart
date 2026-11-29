@@ -253,7 +253,7 @@ const String kRkzAppName = 'ОРКЗ Desk';
 const String kRkzPanelUrl = 'http://192.168.30.205:21200/';
 
 // rkz: number of our own release, shown next to the upstream version.
-const String kRkzRelease = '1.9.46';
+const String kRkzRelease = '1.9.48';
 
 class MyTheme {
   MyTheme._();
@@ -3127,13 +3127,13 @@ String getWindowName({WindowType? overrideType}) {
     case WindowType.Main:
       return name;
     case WindowType.FileTransfer:
-      return "File Transfer - $name";
+      return "Передача файлов - $name";
     case WindowType.ViewCamera:
       return "View Camera - $name";
     case WindowType.PortForward:
       return "Port Forward - $name";
     case WindowType.RemoteDesktop:
-      return "Remote Desktop - $name";
+      return "Удалённый стол - $name";
     default:
       break;
   }
@@ -3405,7 +3405,9 @@ String getDesktopTabLabel(String peerId, String alias) {
     Map<String, dynamic> config = jsonDecode(peer);
     if (config['info']['hostname'] is String) {
       String hostname = config['info']['hostname'];
-      if (hostname.isNotEmpty &&
+      // rkz: a computer named in the panel goes by that name alone
+      if (alias.isEmpty &&
+          hostname.isNotEmpty &&
           !label.toLowerCase().contains(hostname.toLowerCase())) {
         label += "@$hostname";
       }

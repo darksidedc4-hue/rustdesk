@@ -697,12 +697,7 @@ abstract class BasePeerCard extends StatelessWidget {
     if (isWindows && peer.platform == kPeerPlatformWindows) {
       menuItems.add(_rdpAction(context, peer.id));
     }
-    menuItems.add(MenuEntryDivider<String>());
-    menuItems.add(_requestApprovalAction(context));
-    // menuItems.add(await _openNewConnInOptAction(peer.id));
-    if (!isWeb) {
-      menuItems.add(await _forceAlwaysRelayAction(peer.id));
-    }
+    // rkz: no "request approval" and no "always through the relay" (the owner, 30.11)
     return menuItems;
   }
 
@@ -780,9 +775,8 @@ abstract class BasePeerCard extends StatelessWidget {
   MenuEntryBase<String> _connectAction(BuildContext context) {
     return _connectCommonAction(
       context,
-      peer.alias.isEmpty
-          ? translate('Connect')
-          : '${translate('Connect')} ${peer.id}',
+      // rkz: the ID stands in the row
+      translate('Connect'),
     );
   }
 
@@ -1319,9 +1313,7 @@ class AddressBookPeerCard extends BasePeerCard {
       if (!gFFI.abModel.current.isPersonal()) {
         menuItems.add(_changeSharedAbPassword());
       }
-      if (gFFI.abModel.currentAbTags.isNotEmpty) {
-        menuItems.add(_editTagAction(peer.id));
-      }
+      // rkz: the tag is the enterprise, the panel sets it
       menuItems.add(_editNoteAction(peer.id));
     }
     final addressbooks = gFFI.abModel.addressBooksCanWrite();
@@ -1331,7 +1323,6 @@ class AddressBookPeerCard extends BasePeerCard {
     if (addressbooks.isNotEmpty) {
       menuItems.add(_addToAb(peer));
     }
-    menuItems.add(_existIn());
     if (gFFI.abModel.current.canWrite()) {
       menuItems.add(MenuEntryDivider());
       menuItems.add(_removeAction(peer.id));

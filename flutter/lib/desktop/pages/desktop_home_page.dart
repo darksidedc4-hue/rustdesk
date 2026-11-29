@@ -80,32 +80,41 @@ class _DesktopHomePageState extends State<DesktopHomePage>
       child: Container(
         width: double.infinity,
         color: Theme.of(context).colorScheme.background,
-        padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+        padding: const EdgeInsets.fromLTRB(20, 10, 20, 10),
         child: Column(
           children: [
-            Text('ID этого компьютера',
-                style: TextStyle(fontSize: 13, color: dim)),
-            Tooltip(
-              message: 'Двойной щелчок копирует ID',
-              child: GestureDetector(
-                onDoubleTap: () {
-                  Clipboard.setData(ClipboardData(text: model.serverId.text));
-                  showToast(translate("Copied"));
-                },
-                child: ValueListenableBuilder<TextEditingValue>(
-                  valueListenable: model.serverId,
-                  builder: (_, v, __) => Text(
-                    v.text.isEmpty ? '...' : v.text,
-                    style: const TextStyle(
-                        fontSize: 44,
-                        fontWeight: FontWeight.w600,
-                        letterSpacing: 1.5,
-                        height: 1.2),
+            // rkz: one low line (the owner, 30.11: the top took a third of the window)
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Text('ID этого компьютера',
+                    style: TextStyle(fontSize: 13, color: dim)),
+                const SizedBox(width: 12),
+                Tooltip(
+                  message: 'Двойной щелчок копирует ID',
+                  child: GestureDetector(
+                    onDoubleTap: () {
+                      Clipboard.setData(
+                          ClipboardData(text: model.serverId.text));
+                      showToast(translate("Copied"));
+                    },
+                    child: ValueListenableBuilder<TextEditingValue>(
+                      valueListenable: model.serverId,
+                      builder: (_, v, __) => Text(
+                        v.text.isEmpty ? '...' : v.text,
+                        style: const TextStyle(
+                            fontSize: 26,
+                            fontWeight: FontWeight.w600,
+                            letterSpacing: 1,
+                            height: 1.2),
+                      ),
+                    ),
                   ),
                 ),
-              ),
+                const SizedBox(width: 24),
+                SizedBox(width: 250, child: buildRkzHelp(context)),
+              ],
             ),
-            SizedBox(width: 230, child: buildRkzHelp(context)),
             ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 460),
               child: Obx(() => buildHelpCards(stateGlobal.updateUrl.value)),
@@ -483,14 +492,14 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     return Obx(() {
       final st = _rkzHelpState.value;
       final label = st == 'sent'
-          ? 'Заявка отправлена'
+          ? 'Отменить заявку'
           : st == 'sending'
               ? 'Отправляю…'
               : st == 'error'
                   ? 'Не ушло, повторить'
                   : 'Нужна помощь';
       return Padding(
-        padding: const EdgeInsets.only(top: 12),
+        padding: EdgeInsets.zero,
         child: SizedBox(
           width: double.infinity,
           child: OutlinedButton.icon(
@@ -504,34 +513,74 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
-            onPressed: (st == 'sending' || st == 'sent') ? null : _rkzAskHelp,
+            onPressed: st == 'sending'
+                ? null
+                : st == 'sent'
+                    ? _rkzCancelHelp
+                    : _rkzConfirmHelp,
           ),
         ),
       );
     });
   }
 
-  Future<void> _rkzAskHelp() async {
-    _rkzHelpState.value = 'sending';
+  // rkz: a request is asked about first and can be taken back (the owner, 30.11: one stray click
+  // called the IT staff)
+  void _rkzConfirmHelp() {
+    gFFI.dialogManager.show((setState, close, context) => CustomAlertDialog(
+          title: const Text('Позвать ИТ-отдел?'),
+          content: const Text(
+              'Специалист увидит заявку с этого компьютера и подключится к нему.'),
+          actions: [
+            dialogButton('Отмена', onPressed: close, isOutline: true),
+            dialogButton('Позвать', onPressed: () {
+              close();
+              _rkzAskHelp();
+            }),
+          ],
+          onCancel: close,
+        ));
+  }
+
+  Future<bool> _rkzHelpPost(Map<String, dynamic> more) async {
     try {
       final id = await bind.mainGetMyId();
       final client = HttpClient()
         ..connectionTimeout = const Duration(seconds: 8);
       final req = await client.postUrl(Uri.parse('${kRkzPanelUrl}api/help'));
       req.headers.contentType = ContentType.json;
-      req.add(utf8.encode(jsonEncode({'id': id, 'release': kRkzRelease})));
+      req.add(utf8
+          .encode(jsonEncode({'id': id, 'release': kRkzRelease, ...more})));
       final resp = await req.close().timeout(const Duration(seconds: 10));
       await resp.drain<void>();
       client.close();
-      _rkzHelpState.value = resp.statusCode == 200 ? 'sent' : 'error';
+      return resp.statusCode == 200;
     } catch (_) {
-      _rkzHelpState.value = 'error';
+      return false;
     }
+  }
+
+  var _rkzHelpSerial = 0;
+
+  Future<void> _rkzAskHelp() async {
+    _rkzHelpState.value = 'sending';
+    _rkzHelpState.value = await _rkzHelpPost({}) ? 'sent' : 'error';
     if (_rkzHelpState.value == 'sent') {
-      Future.delayed(const Duration(minutes: 2), () {
-        _rkzHelpState.value = '';
+      showToast('Заявка отправлена: специалист подключится');
+      // the panel takes a new request from this computer after ten minutes
+      final serial = ++_rkzHelpSerial;
+      Future.delayed(const Duration(minutes: 10), () {
+        if (serial == _rkzHelpSerial) _rkzHelpState.value = '';
       });
     }
+  }
+
+  Future<void> _rkzCancelHelp() async {
+    _rkzHelpState.value = 'sending';
+    final ok = await _rkzHelpPost({'cancel': true});
+    ++_rkzHelpSerial;
+    _rkzHelpState.value = ok ? '' : 'sent';
+    showToast(ok ? 'Заявка отменена' : 'Отменить не получилось: нет связи с панелью');
   }
 
   Widget buildHelpCards(String updateUrl) {

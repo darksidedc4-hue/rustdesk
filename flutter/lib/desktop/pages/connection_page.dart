@@ -5,7 +5,6 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/common/widgets/connection_page_title.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/widgets/popup_menu.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -314,8 +313,8 @@ class _ConnectionPageState extends State<ConnectionPage>
               children: [
                 Flexible(child: _buildRemoteIDTextField(context)),
               ],
-            ).marginOnly(top: 14),
-            SizedBox(height: 12),
+            ).marginOnly(top: 8),
+            SizedBox(height: 8),
             Divider().paddingOnly(right: 12),
             Expanded(child: PeerTabPage()),
           ],
@@ -341,50 +340,25 @@ class _ConnectionPageState extends State<ConnectionPage>
         isTcpTunneling: isTcpTunneling);
   }
 
-  MenuEntrySubMenu<String> _requestApprovalMenu(BuildContext context) {
-    MenuEntryButton<String> action(String title,
-            {bool isFileTransfer = false,
-            bool isViewCamera = false,
-            bool isTerminal = false,
-            bool isTcpTunneling = false}) =>
-        MenuEntryButton<String>(
-          childBuilder: (style) => Text(translate(title), style: style),
-          proc: () => connect(context, _idController.id,
-              loginMethod: 'request-approval',
-              isFileTransfer: isFileTransfer,
-              isViewCamera: isViewCamera,
-              isTerminal: isTerminal,
-              isTcpTunneling: isTcpTunneling),
-          padding: EdgeInsets.symmetric(horizontal: kDesktopMenuPadding.left),
-          dismissOnClicked: true,
-        );
-
-    return MenuEntrySubMenu<String>(
-      text: translate('Request approval'),
-      dismissParentOnCanceled: true,
-      padding: EdgeInsets.symmetric(horizontal: kDesktopMenuPadding.left),
-      arrowScale: MenuConfig.iconScale,
-      entries: [
-        action('Connect'),
-        action('Transfer file', isFileTransfer: true),
-      ],
-    );
-  }
-
   /// UI for the remote ID TextField.
   /// Search for a peer.
   Widget _buildRemoteIDTextField(BuildContext context) {
+    // rkz: the title, the field and the buttons in one line (the owner, 30.11)
     var w = Container(
-      width: 320 + 20 * 2,
-      padding: const EdgeInsets.fromLTRB(20, 24, 20, 22),
+      padding: const EdgeInsets.fromLTRB(16, 10, 12, 10),
       decoration: BoxDecoration(
           borderRadius: const BorderRadius.all(Radius.circular(13)),
           border: Border.all(color: Theme.of(context).colorScheme.background)),
       child: Ink(
-        child: Column(
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
           children: [
-            getConnectionPageTitle(context, false).marginOnly(bottom: 15),
-            Row(
+            const Text('Новое соединение',
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600))
+                .marginOnly(right: 14),
+            SizedBox(
+                width: 280,
+                child: Row(
               children: [
                 Expanded(
                     child: RawAutocomplete<Peer>(
@@ -452,20 +426,21 @@ class _ConnectionPageState extends State<ConnectionPage>
                           focusNode: fieldFocusNode,
                           style: const TextStyle(
                             fontFamily: 'WorkSans',
-                            fontSize: 22,
-                            height: 1.4,
+                            fontSize: 18,
+                            height: 1.3,
                           ),
                           maxLines: 1,
                           cursorColor:
                               Theme.of(context).textTheme.titleLarge?.color,
                           decoration: InputDecoration(
                               filled: false,
+                              isDense: true,
                               counterText: '',
                               hintText: _idInputFocused.value
                                   ? null
                                   : translate('Enter Remote ID'),
                               contentPadding: const EdgeInsets.symmetric(
-                                  horizontal: 15, vertical: 13)),
+                                  horizontal: 12, vertical: 10)),
                           controller: fieldTextEditingController,
                           inputFormatters: [IDTextInputFormatter()],
                           onChanged: (v) {
@@ -515,7 +490,7 @@ class _ConnectionPageState extends State<ConnectionPage>
                                 child: ConstrainedBox(
                                   constraints: BoxConstraints(
                                     maxHeight: maxHeight,
-                                    maxWidth: 319,
+                                    maxWidth: 279,
                                   ),
                                   child: _allPeersLoader.peers.isEmpty &&
                                           !_allPeersLoader.isPeersLoaded
@@ -545,12 +520,12 @@ class _ConnectionPageState extends State<ConnectionPage>
                   },
                 )),
               ],
-            ),
+            )),
             Padding(
-              padding: const EdgeInsets.only(top: 13.0),
-              child: Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+              padding: const EdgeInsets.only(left: 10),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
                 SizedBox(
-                  height: 28.0,
+                  height: 36.0,
                   child: ElevatedButton(
                     onPressed: () {
                       onConnect();
@@ -560,8 +535,8 @@ class _ConnectionPageState extends State<ConnectionPage>
                 ),
                 const SizedBox(width: 8),
                 Container(
-                  height: 28.0,
-                  width: 28.0,
+                  height: 36.0,
+                  width: 36.0,
                   decoration: BoxDecoration(
                     border: Border.all(color: Theme.of(context).dividerColor),
                     borderRadius: BorderRadius.circular(8),
@@ -607,10 +582,6 @@ class _ConnectionPageState extends State<ConnectionPage>
                                                     kDesktopMenuPadding.left),
                                             dismissOnClicked: true,
                                           ))
-                                      .followedBy([
-                                        MenuEntryDivider<String>(),
-                                        _requestApprovalMenu(context),
-                                      ])
                                       .map((e) => e.build(
                                           context,
                                           const MenuConfig(
@@ -641,6 +612,6 @@ class _ConnectionPageState extends State<ConnectionPage>
       ),
     );
     return Container(
-        constraints: const BoxConstraints(maxWidth: 600), child: w);
+        constraints: const BoxConstraints(maxWidth: 720), child: w);
   }
 }

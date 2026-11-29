@@ -94,7 +94,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   }
 
   // Uri links dispatch
-  HWND hwnd = ::FindWindowW(getWindowClassName(), app_name.c_str());
+  // rkz: the main window is titled by the program itself (kRkzAppName in common.dart), so it is
+  // looked for by that title: by the app name a second start opened a second main window
+  HWND hwnd = ::FindWindowW(getWindowClassName(), L"\u041e\u0420\u041a\u0417 Desk");
   if (hwnd != NULL) {
     // Allow multiple flutter instances when being executed by parameters
     // contained in whitelists.

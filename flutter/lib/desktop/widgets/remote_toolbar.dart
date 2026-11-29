@@ -646,7 +646,8 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
     });
 
     _debouncerHide = Debouncer<int>(
-      Duration(milliseconds: 5000),
+      // rkz: 3 s: the toolbar opens by a hover now, it should not stay long after the pointer left
+      Duration(milliseconds: 3000),
       onChanged: _debouncerHideProc,
       initialValue: 0,
     );
@@ -3029,6 +3030,38 @@ class _CloseMenu extends StatelessWidget {
   }
 }
 
+// rkz: a word under each button of the session toolbar (the owner, 30.11: icons alone do not tell
+// what they do)
+const _kRkzToolbarLabels = {
+  'assets/pinned.svg': 'Открепить',
+  'assets/unpinned.svg': 'Закрепить',
+  'assets/actions.svg': 'Действия',
+  'assets/display.svg': 'Экран',
+  'assets/voice_call.svg': 'Звонок',
+  'assets/call_wait.svg': 'Отмена',
+  'assets/rec.svg': 'Запись',
+  'assets/close.svg': 'Закрыть',
+};
+
+Widget _rkzLabelled(String? asset, Widget button) {
+  final label = _kRkzToolbarLabels[asset];
+  if (label == null) return button;
+  return Builder(
+      builder: (context) => Column(mainAxisSize: MainAxisSize.min, children: [
+            button,
+            Text(label,
+                    style: TextStyle(
+                        fontSize: 10,
+                        height: 1.0,
+                        color: Theme.of(context)
+                            .textTheme
+                            .titleLarge
+                            ?.color
+                            ?.withOpacity(0.75)))
+                .marginOnly(bottom: 4),
+          ]));
+}
+
 class _IconMenuButton extends StatefulWidget {
   final String? assetName;
   final Widget? icon;
@@ -3103,7 +3136,7 @@ class _IconMenuButtonState extends State<_IconMenuButton> {
       child: button,
     );
     if (widget.topLevel) {
-      return MenuBar(children: [button]);
+      return _rkzLabelled(widget.assetName, MenuBar(children: [button]));
     } else {
       return button;
     }
@@ -3181,11 +3214,13 @@ class _IconSubmenuButtonState extends State<_IconSubmenuButton> {
                 .menuChildrenGetter(this)
                 .map((e) => _buildPointerTrackWidget(e, widget.ffi))
                 .toList()));
-    return MenuBar(children: [
-      button.marginSymmetric(
-          horizontal: _ToolbarTheme.buttonHMargin,
-          vertical: _ToolbarTheme.buttonVMargin)
-    ]);
+    return _rkzLabelled(
+        widget.svg,
+        MenuBar(children: [
+          button.marginSymmetric(
+              horizontal: _ToolbarTheme.buttonHMargin,
+              vertical: _ToolbarTheme.buttonVMargin)
+        ]));
   }
 }
 
@@ -3568,7 +3603,8 @@ class _DraggableShowHideState extends State<_DraggableShowHide> {
       padding: MaterialStateProperty.all(EdgeInsets.zero),
     );
     final isFullscreen = stateGlobal.fullscreen;
-    const double iconSize = 20;
+    // rkz: a larger handle (the owner, 30.11: the arrow was hard to hit)
+    const double iconSize = 26;
 
     buttonWrapper(VoidCallback? onPressed, Widget child,
         {Color hoverColor = _ToolbarTheme.blueColor}) {
@@ -3674,10 +3710,16 @@ class _DraggableShowHideState extends State<_DraggableShowHide> {
           ),
           borderRadius: widget.borderRadius,
         ),
-        child: SizedBox(
-          height: widget.isHorizontal ? 20 : null,
-          width: widget.isHorizontal ? null : 20,
-          child: child,
+        // rkz: the pointer on the handle opens the toolbar, no click needed
+        child: MouseRegion(
+          onEnter: (_) {
+            if (collapse.isTrue) collapse.value = false;
+          },
+          child: SizedBox(
+            height: widget.isHorizontal ? 28 : null,
+            width: widget.isHorizontal ? null : 28,
+            child: child,
+          ),
         ),
       ),
     );

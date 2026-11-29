@@ -153,6 +153,15 @@ class UserModel {
     avatar.value = user.avatar;
     isAdmin.value = user.isAdmin;
     bind.mainSetLocalOption(key: 'user_info', value: jsonEncode(user));
+    // rkz: the name and surname come from the panel, the address book server does not keep them
+    rkzPanel('api/client/me').then((got) {
+      final name = got is Map ? '${got['display'] ?? ''}'.trim() : '';
+      if (name.isNotEmpty && name != user.displayName) {
+        user.displayName = name;
+        displayName.value = name;
+        bind.mainSetLocalOption(key: 'user_info', value: jsonEncode(user));
+      }
+    });
     if (isWeb) {
       // ugly here, tmp solution
       bind.mainSetLocalOption(key: 'verifier', value: user.verifier ?? '');

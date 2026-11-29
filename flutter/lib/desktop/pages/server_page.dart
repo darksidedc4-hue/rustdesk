@@ -481,14 +481,8 @@ class _CmHeaderState extends State<_CmHeader>
     return Container(
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(10.0),
-        gradient: LinearGradient(
-          begin: Alignment.topRight,
-          end: Alignment.bottomLeft,
-          colors: [
-            Color(0xff00bfe1),
-            Color(0xff0071ff),
-          ],
-        ),
+        // rkz: the green of the program, no gradient (the owner, 30.11)
+        color: MyTheme.accent,
       ),
       margin: EdgeInsets.symmetric(horizontal: 5.0, vertical: 10.0),
       padding: EdgeInsets.only(
@@ -506,6 +500,11 @@ class _CmHeaderState extends State<_CmHeader>
               mainAxisAlignment: MainAxisAlignment.start,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (client.type_() == ClientType.remote)
+                  const Text('К вашему компьютеру подключён',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: Colors.white70, fontSize: 12)),
                 FittedBox(
                     child: Text(
                   client.name,
@@ -620,7 +619,8 @@ class _CmHeaderState extends State<_CmHeader>
       height: 70,
       alignment: Alignment.center,
       decoration: BoxDecoration(
-        color: str2color(client.name),
+        // rkz: one quiet tone instead of a colour made from the name
+        color: Colors.white.withOpacity(0.2),
         borderRadius: BorderRadius.circular(15.0),
       ),
       child: Text(

@@ -444,6 +444,49 @@ void showWaylandKeyboardInputWarningDialog(
   unawaited(dialogFuture.whenComplete(() => dialogClosed = true));
 }
 
+// rkz: the actions of a session in groups (the owner, 30.11: they stood mixed): typing and files; keys;
+// repairs of the desktop; what takes the computer from the person; the picture. What is not named here
+// goes last.
+List<TTextMenu> rkzGroupControls(List<TTextMenu> v) {
+  final groups = <List<String>>[
+    [kShortcutActionSendClipboardKeystrokes, translate('Transfer file')],
+    [
+      kShortcutActionSendCtrlAltDel,
+      kShortcutActionInsertLock,
+      'Диспетчер задач'
+    ],
+    [
+      'Поднять панель задач и печать',
+      'Перезапустить проводник',
+      'Очистить очередь печати'
+    ],
+    [kShortcutActionToggleBlockInput, kShortcutActionRestartRemote],
+    [kShortcutActionRefresh, kShortcutActionScreenshot],
+  ];
+  String keyOf(TTextMenu m) =>
+      m.actionId ?? (m.child is Text ? ((m.child as Text).data ?? '') : '');
+  final rest = v.where((m) => !m.divider).toList();
+  final out = <TTextMenu>[];
+  void addGroup(List<TTextMenu> items) {
+    if (items.isEmpty) return;
+    if (out.isNotEmpty) {
+      out.add(TTextMenu(child: Offstage(), onPressed: () {}, divider: true));
+    }
+    out.addAll(items);
+  }
+
+  for (final group in groups) {
+    final items = <TTextMenu>[];
+    for (final key in group) {
+      final i = rest.indexWhere((m) => keyOf(m) == key);
+      if (i >= 0) items.add(rest.removeAt(i));
+    }
+    addGroup(items);
+  }
+  addGroup(rest);
+  return out;
+}
+
 List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
   final ffiModel = ffi.ffiModel;
   final pi = ffiModel.pi;
@@ -724,7 +767,7 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
   // refresh
   if (pi.version.isNotEmpty) {
     v.add(TTextMenu(
-      child: Text(translate('Refresh')),
+      child: const Text('Обновить картинку'),
       onPressed: () => sessionRefreshVideo(sessionId, pi),
       actionId: kShortcutActionRefresh,
     ));
@@ -814,7 +857,7 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
       ffi.shortcutModel.unregister(actionId);
     }
   }
-  return v;
+  return rkzGroupControls(v);
 }
 
 Future<List<TRadioMenu<String>>> toolbarViewStyle(

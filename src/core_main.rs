@@ -225,6 +225,17 @@ pub fn core_main() -> Option<CoreMainAction> {
         {
             crate::platform::try_remove_temp_update_files();
             hbb_common::config::PeerConfig::preload_peers();
+            // rkz: once: computers opened before the default became "fit the window" kept the
+            // original scale, where a picture larger than the window is cut (the owner, 30.11)
+            if config::LocalConfig::get_option("rkz-view-fit") != "Y" {
+                for (id, _, mut peer) in hbb_common::config::PeerConfig::peers(None) {
+                    if peer.view_style == "original" {
+                        peer.view_style = "adaptive".to_owned();
+                        peer.store(&id);
+                    }
+                }
+                config::LocalConfig::set_option("rkz-view-fit".to_owned(), "Y".to_owned());
+            }
         }
         std::thread::spawn(move || crate::start_server(false, no_server));
     } else {
