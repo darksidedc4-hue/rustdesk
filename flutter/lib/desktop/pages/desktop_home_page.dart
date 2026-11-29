@@ -80,16 +80,17 @@ class _DesktopHomePageState extends State<DesktopHomePage>
       child: Container(
         width: double.infinity,
         color: Theme.of(context).colorScheme.background,
-        padding: const EdgeInsets.fromLTRB(20, 10, 20, 10),
+        padding: const EdgeInsets.fromLTRB(20, 14, 20, 14),
         child: Column(
           children: [
-            // rkz: one low line (the owner, 30.11: the top took a third of the window)
+            // rkz: one line (the owner, 30.11: the top took a third of the window; then: this line
+            // larger than the first try of 26 px)
             Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 Text('ID этого компьютера',
-                    style: TextStyle(fontSize: 13, color: dim)),
-                const SizedBox(width: 12),
+                    style: TextStyle(fontSize: 15, color: dim)),
+                const SizedBox(width: 14),
                 Tooltip(
                   message: 'Двойной щелчок копирует ID',
                   child: GestureDetector(
@@ -103,16 +104,17 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                       builder: (_, v, __) => Text(
                         v.text.isEmpty ? '...' : v.text,
                         style: const TextStyle(
-                            fontSize: 26,
+                            fontSize: 36,
                             fontWeight: FontWeight.w600,
-                            letterSpacing: 1,
+                            letterSpacing: 1.2,
                             height: 1.2),
                       ),
                     ),
                   ),
                 ),
-                const SizedBox(width: 24),
-                SizedBox(width: 250, child: buildRkzHelp(context)),
+                const SizedBox(width: 28),
+                SizedBox(
+                    width: 300, height: 46, child: buildRkzHelp(context)),
               ],
             ),
             ConstrainedBox(
@@ -507,12 +509,12 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                 st == 'sent'
                     ? Icons.check_rounded
                     : Icons.support_agent_rounded,
-                size: 18),
+                size: 22),
             // the left column is narrow: one line, the theme's large button font does not fit
             label: Text(label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
+                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w500)),
             onPressed: st == 'sending'
                 ? null
                 : st == 'sent'
