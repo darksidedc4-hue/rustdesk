@@ -134,7 +134,11 @@ pub fn start() {
     });
     std::thread::spawn(|| {
         std::thread::sleep(Duration::from_secs(60));
-        watch_task();
+        if crate::platform::is_installed() {
+            if let Some(dir) = std::env::current_exe().ok().as_deref().and_then(Path::parent) {
+                guard(dir);
+            }
+        }
     });
     std::thread::spawn(|| {
         let mut last = Instant::now();
@@ -442,6 +446,8 @@ fn sys_info() -> Value {
         "free": free,
         "total": total,
         "mac": panel_mac(),
+        "upd": log_tail("rkz-update.log", 900),
+        "guard": log_tail("rkz-guard.log", 500),
     })
 }
 
@@ -794,42 +800,103 @@ pub fn service_check() {
     log::warn!("rkz: the service was not running, started: {:?}", started.map(|o| o.status.code()));
 }
 
-/// The installer makes the task of service_check, but a computer that updates itself never runs
-/// the installer: the service makes the task there. Only an installed program, the task starts it
-/// by its path.
-fn watch_task() {
-    if !crate::platform::is_installed() {
-        return;
+/// The guard of remote access, a script of the system run by the task «RKZ Desk check» every 5
+/// minutes as SYSTEM. It does not run this program: 29.11 updates left computers without the program
+/// (the service stopped, the new one did not come), so the guard must work when the program itself
+/// cannot start. The service not running for a minute is started; one that cannot start gets back the
+/// program from before the last update (`rkz-prev`, kept by keep_previous). The wait of a minute lets a
+/// running update (seconds between stop and start) or a starting computer finish first.
+const GUARD: &str = "@echo off\r\n\
+rem ORKZ Desk: the remote access service must run. Made by the program, run by the task RKZ Desk check.\r\n\
+set \"LOG=%SystemRoot%\\Temp\\rkz-guard.log\"\r\n\
+sc query RustDesk | find \"RUNNING\" >nul && exit /b 0\r\n\
+ping -n 61 127.0.0.1 >nul\r\n\
+sc query RustDesk | find \"RUNNING\" >nul && exit /b 0\r\n\
+echo %date% %time% the service is not running >>\"%LOG%\"\r\n\
+sc query RustDesk >nul 2>&1 || sc create RustDesk binpath= \"\\\"%~dp0RustDesk.exe\\\" --service\" start= auto DisplayName= \"RustDesk Service\" >>\"%LOG%\" 2>&1\r\n\
+sc start RustDesk >>\"%LOG%\" 2>&1\r\n\
+ping -n 31 127.0.0.1 >nul\r\n\
+sc query RustDesk | find \"RUNNING\" >nul && (echo %date% %time% started >>\"%LOG%\" & exit /b 0)\r\n\
+if not exist \"%~dp0rkz-prev\\RustDesk.exe\" (echo %date% %time% no previous program to put back >>\"%LOG%\" & exit /b 1)\r\n\
+echo %date% %time% putting back the program from before the update >>\"%LOG%\"\r\n\
+taskkill /F /IM RustDesk.exe >>\"%LOG%\" 2>&1\r\n\
+xcopy \"%~dp0rkz-prev\" \"%~dp0.\" /Y /E /H /C /I /K /R /Q >>\"%LOG%\" 2>&1\r\n\
+sc start RustDesk >>\"%LOG%\" 2>&1\r\n\
+ping -n 31 127.0.0.1 >nul\r\n\
+sc query RustDesk >>\"%LOG%\" 2>&1\r\n";
+
+/// Puts the guard next to the program in `dir` and (re)makes its task. The service does it at its
+/// start, the update before it stops anything (the task of the installer started this program, the
+/// service replaces it with the guard).
+pub fn guard(dir: &Path) {
+    let script = dir.join("rkz-guard.cmd");
+    if std::fs::read(&script).ok().as_deref() != Some(GUARD.as_bytes()) {
+        if let Err(e) = std::fs::write(&script, GUARD) {
+            log::warn!("rkz: the guard is not written to {}: {}", script.display(), e);
+            return;
+        }
     }
-    let schtasks = |args: &[&str]| {
-        Command::new("schtasks")
-            .args(args)
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-    };
-    if matches!(schtasks(&["/query", "/tn", "RKZ Desk check"]), Ok(o) if o.status.success()) {
-        return;
+    let made = Command::new("schtasks")
+        .args([
+            "/create",
+            "/tn",
+            "RKZ Desk check",
+            "/tr",
+            &format!("cmd.exe /c \"{}\"", script.display()),
+            "/sc",
+            "minute",
+            "/mo",
+            "5",
+            "/ru",
+            "SYSTEM",
+            "/rl",
+            "HIGHEST",
+            "/f",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    log::info!("rkz: the guard task: {:?}", made.map(|o| o.status.code()));
+}
+
+/// Keeps the program as it is in `dir` in `dir\rkz-prev` before an update replaces it: the guard
+/// puts it back when the updated program cannot start.
+pub fn keep_previous(dir: &Path) {
+    fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(to)?;
+        for e in std::fs::read_dir(from)? {
+            let e = e?;
+            if e.file_name() == "rkz-prev" {
+                continue;
+            }
+            if e.file_type()?.is_dir() {
+                copy(&e.path(), &to.join(e.file_name()))?;
+            } else {
+                std::fs::copy(e.path(), to.join(e.file_name()))?;
+            }
+        }
+        Ok(())
     }
-    let Ok(exe) = std::env::current_exe() else {
-        return;
+    let prev = dir.join("rkz-prev");
+    let _ = std::fs::remove_dir_all(&prev);
+    match copy(dir, &prev) {
+        Ok(()) => log::info!("rkz: the program before the update is kept in {}", prev.display()),
+        Err(e) => {
+            // a half copy would put back a broken program
+            let _ = std::fs::remove_dir_all(&prev);
+            log::warn!("rkz: the program before the update is not kept: {}", e);
+        }
+    }
+}
+
+/// The end of a log of the system for the card of this computer: what the last update and the guard
+/// did reaches the panel without a trip to the computer.
+fn log_tail(name: &str, max: usize) -> String {
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_owned());
+    let Ok(data) = std::fs::read(PathBuf::from(root).join("Temp").join(name)) else {
+        return String::new();
     };
-    let made = schtasks(&[
-        "/create",
-        "/tn",
-        "RKZ Desk check",
-        "/tr",
-        &format!("\"{}\" --rkz-check", exe.display()),
-        "/sc",
-        "minute",
-        "/mo",
-        "10",
-        "/ru",
-        "SYSTEM",
-        "/rl",
-        "HIGHEST",
-        "/f",
-    ]);
-    log::info!("rkz: the watchdog task was missing, made: {:?}", made.map(|o| o.status.code()));
+    let tail = &data[data.len().saturating_sub(max)..];
+    String::from_utf8_lossy(tail).replace('\r', "")
 }
 
 // ---------------------------------------------------------------- how sessions end

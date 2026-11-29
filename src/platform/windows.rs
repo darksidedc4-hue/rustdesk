@@ -3838,6 +3838,10 @@ echo %time% end >>\"%SystemRoot%\\Temp\\rkz-update.log\" 2>&1
         }),
     };
 
+    // rkz: before anything is stopped, the program as it is is kept and the guard is in place: an update
+    // cut short or a new program that cannot start is put right by the guard within minutes
+    crate::rkz::keep_previous(Path::new(&path));
+    crate::rkz::guard(Path::new(&path));
     let rkz_ran = run_cmds(cmds, debug, "update");
     log::info!("rkz: update steps finished: {:?}", rkz_ran);
 
@@ -4123,6 +4127,10 @@ pub fn handle_custom_client_staging_dir_before_update(
 //    `1` and `3` must be done in custom actions.
 //    We need also to handle the command line parsing to find the tray processes.
 pub fn update_me_msi(msi: &str, expected_sha256: &str, quiet: bool) -> ResultType<()> {
+    // rkz: as in update_me
+    let (_, rkz_path, _, _) = get_install_info();
+    crate::rkz::keep_previous(Path::new(&rkz_path));
+    crate::rkz::guard(Path::new(&rkz_path));
     verified_update::install_verified_msi(msi, expected_sha256, quiet)
 }
 
