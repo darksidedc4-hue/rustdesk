@@ -746,6 +746,50 @@ fn work_sent(sent: &[(WorkKey, WorkDay)]) {
     work_save(&w);
 }
 
+// ---------------------------------------------------------------- the service watchdog
+
+/// `--rkz-check`, run every 10 minutes by a task of the system that the installer makes: the
+/// service that gives remote access exists and runs. A computer nobody can reach costs a trip to
+/// it; an installation cut short (29.11 on the computer of Uzun the old service went and the new
+/// one did not come) or a service that died is put right here.
+pub fn service_check() {
+    // a service stopped on purpose stays stopped
+    if Config::get_option("stop-service") == "Y" {
+        return;
+    }
+    let sc = |args: &[&str]| {
+        Command::new("sc")
+            .args(args)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+    };
+    let Ok(query) = sc(&["query", "RustDesk"]) else {
+        return;
+    };
+    if String::from_utf8_lossy(&query.stdout).contains("RUNNING") {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    // 1060: there is no such service
+    if query.status.code() == Some(1060) {
+        let made = sc(&[
+            "create",
+            "RustDesk",
+            "binpath=",
+            &format!("\"{}\" --service", exe.display()),
+            "start=",
+            "auto",
+            "DisplayName=",
+            "RustDesk Service",
+        ]);
+        log::warn!("rkz: the service was missing, created: {:?}", made.map(|o| o.status.code()));
+    }
+    let started = sc(&["start", "RustDesk"]);
+    log::warn!("rkz: the service was not running, started: {:?}", started.map(|o| o.status.code()));
+}
+
 // ---------------------------------------------------------------- how sessions end
 
 /// Tells the panel how a connection from this program ended (the owner, 29.11: to tell real

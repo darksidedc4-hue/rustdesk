@@ -137,8 +137,20 @@ pub(super) fn run_cmds(cmds: impl Into<InstallCommands>, show: bool, tip: &str) 
         ),
     }
     if exit_code != 0 {
+        // rkz: in Russian, and where the steps are written
+        let what = match tip {
+            "install" => "Установка",
+            "uninstall" => "Удаление",
+            "update" => "Обновление",
+            _ => tip,
+        };
+        let after = if tip == "install" {
+            " Служба удалённого доступа поднимется сама в течение 10 минут или после перезагрузки."
+        } else {
+            ""
+        };
         bail!(
-            "{tip} failed with elevated exit code {exit_code}: {}",
+            "{what} не завершилась (код {exit_code}): {}. Шаги записаны в C:\\Windows\\Temp\\rkz-install.log.{after}",
             elevated_install_failure_reason(exit_code)
         );
     }
@@ -147,9 +159,9 @@ pub(super) fn run_cmds(cmds: impl Into<InstallCommands>, show: bool, tip: &str) 
 
 fn elevated_install_failure_reason(exit_code: u32) -> &'static str {
     match exit_code {
-        BATCH_CODE_PAGE_FAILURE_EXIT_CODE => "failed to set the installer code page",
-        BATCH_SHORTCUT_COPY_FAILURE_EXIT_CODE => "failed to copy a prepared shortcut",
-        _ => "installer command failed",
+        BATCH_CODE_PAGE_FAILURE_EXIT_CODE => "не удалось переключить кодовую страницу",
+        BATCH_SHORTCUT_COPY_FAILURE_EXIT_CODE => "не удалось скопировать ярлык",
+        _ => "одна из команд установки не выполнилась",
     }
 }
 

@@ -1818,11 +1818,16 @@ copy /Y \"{tmp_path}\\{app_name} Tray.lnk\" \"%PROGRAMDATA%\\Microsoft\\Windows\
     // New code should be written in a common function.
     let cmds = format!(
         "
+echo %date% %time% install {RKZ_TRACE}
 {rkz_cleanup}
+echo %time% old builds cleaned {RKZ_TRACE}
 {uninstall_str}
+echo %time% old program removed {RKZ_TRACE}
 chcp 65001
 md \"{path}\"
 {copy_exe}
+echo %time% files copied %errorlevel% {RKZ_TRACE}
+schtasks /create /tn \"RKZ Desk check\" /tr \"\\\"{nested_exe}\\\" --rkz-check\" /sc minute /mo 10 /ru SYSTEM /rl HIGHEST /f {RKZ_TRACE}
 reg add {subkey} /f
 reg add {subkey} /f /v DisplayIcon /t REG_SZ /d \"{display_icon}\"
 reg add {subkey} /f /v DisplayName /t REG_SZ /d \"ОРКЗ Desk\"
@@ -1844,7 +1849,10 @@ reg add {subkey} /f /v WindowsInstaller /t REG_DWORD /d 0
 copy /Y \"{tmp_path}\\Uninstall {app_name}.lnk\" \"{path}\\\"
 {dels}
 {import_config}
+echo %time% creating the service {RKZ_TRACE}
 {after_install}
+sc query {app_name} {RKZ_TRACE}
+echo %time% end {RKZ_TRACE}
 {sleep}
     ",
         display_icon = shortcut_icon_location.as_deref().unwrap_or(exe.as_str()),
@@ -1902,6 +1910,8 @@ fn get_before_uninstall(kill_self: bool) -> ResultType<String> {
     {remove_service}
     taskkill /F /IM {broker_exe}
     taskkill /F /IM {app_name}.exe{filter}
+    for /l %%i in (1,1,30) do (sc query {app_name} >nul 2>&1 || goto rkz_service_gone & ping -n 2 127.0.0.1 >nul)
+    :rkz_service_gone
     reg delete HKEY_CLASSES_ROOT\\.{ext} /f
     reg delete HKEY_CLASSES_ROOT\\{ext} /f
     netsh advfirewall firewall delete rule name=\"{app_name} Service\"
@@ -1925,11 +1935,15 @@ fn get_before_uninstall(kill_self: bool) -> ResultType<String> {
 fn get_uninstall(kill_self: bool, uninstall_printer: bool) -> ResultType<String> {
     let (subkey, path, start_menu, _) = get_install_info();
     let installer_state = get_windows_installer_state(&subkey)?;
-    if let Some(product_code) = get_msi_product_code(&subkey, installer_state)? {
-        return Ok(build_msi_uninstall_command(&product_code));
-    }
-    if installer_state == Some(true) {
-        bail!("MSI product code was not found in {subkey}");
+    // rkz: an old MSI installation is removed by its package; when that fails (see
+    // build_msi_uninstall_command), or its product code is not found, the program is taken over the
+    // way an installation without MSI is
+    let rkz_msi = get_msi_product_code(&subkey, installer_state).unwrap_or_else(|err| {
+        log::warn!("rkz: the MSI product code is not readable, the installation is taken over: {err}");
+        None
+    });
+    if rkz_msi.is_none() && installer_state == Some(true) {
+        log::warn!("rkz: MSI product code was not found in {subkey}, the installation is taken over");
     }
 
     let mut uninstall_cert_cmd = "".to_string();
@@ -1942,7 +1956,7 @@ fn get_uninstall(kill_self: bool, uninstall_printer: bool) -> ResultType<String>
             }
         }
     }
-    Ok(format!(
+    let rkz_plain = format!(
         "
     {before_uninstall}
     {uninstall_printer_cmd}
@@ -1954,13 +1968,18 @@ fn get_uninstall(kill_self: bool, uninstall_printer: bool) -> ResultType<String>
     if exist \"%PUBLIC%\\Desktop\\{app_name}.lnk\" del /f /q \"%PUBLIC%\\Desktop\\{app_name}.lnk\"
     if exist \"%PUBLIC%\\Desktop\\ОРКЗ Desk.lnk\" del /f /q \"%PUBLIC%\\Desktop\\ОРКЗ Desk.lnk\"
     if exist \"{rkz_menu}\" rd /s /q \"{rkz_menu}\"
+    schtasks /delete /tn \"RKZ Desk check\" /f
     if exist \"%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\{app_name} Tray.lnk\" del /f /q \"%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\{app_name} Tray.lnk\"
     ",
         before_uninstall=get_before_uninstall(kill_self)?,
         rkz_menu = RKZ_START_MENU,
         uninstall_amyuni_idd=get_uninstall_amyuni_idd(),
         app_name = crate::get_app_name(),
-    ))
+    );
+    Ok(match rkz_msi {
+        Some(product_code) => build_msi_uninstall_command(&product_code, &subkey, &rkz_plain),
+        None => rkz_plain,
+    })
 }
 
 pub fn uninstall_me(kill_self: bool) -> ResultType<()> {
@@ -3847,14 +3866,27 @@ fn normalize_msi_product_code(value: &str) -> Option<String> {
     Some(format!("{{{}}}", product_code.hyphenated()).to_uppercase())
 }
 
-fn build_msi_uninstall_command(product_code: &str) -> String {
+/// rkz: where the steps of an installation are written, appended to a command of the install BAT.
+const RKZ_TRACE: &str = ">>\"%SystemRoot%\\Temp\\rkz-install.log\" 2>&1";
+
+/// Removes an old MSI installation; when Windows Installer cannot remove it (29.11 on the computer of
+/// Uzun its record was broken: 1603 at once, not a step done), the installation goes on as one
+/// without MSI: the package is marked as not MSI and the program is removed the plain way
+/// (`fallback`), then the new one is installed over it.
+fn build_msi_uninstall_command(product_code: &str, subkey: &str, fallback: &str) -> String {
     format!(
         "set \"RUSTDESK_MSI_EXIT_CODE=\"\n\
-MsiExec.exe /X {product_code} /qn /norestart REBOOT=ReallySuppress\n\
+echo %time% msi remove {product_code} {RKZ_TRACE}\n\
+MsiExec.exe /X {product_code} /qn /norestart REBOOT=ReallySuppress /l*v \"%SystemRoot%\\Temp\\rkz-msi-remove.log\"\n\
 set \"RUSTDESK_MSI_EXIT_CODE=%ERRORLEVEL%\"\n\
-if \"%RUSTDESK_MSI_EXIT_CODE%\"==\"{MSI_EXIT_SUCCESS_REBOOT_REQUIRED}\" echo MSI uninstall succeeded with a reboot recommendation; continuing without reboot.\n\
-if \"%RUSTDESK_MSI_EXIT_CODE%\"==\"{MSI_EXIT_SUCCESS_REBOOT_INITIATED}\" echo MSI uninstall succeeded with a reboot request; continuing without forcing reboot.\n\
-if not \"%RUSTDESK_MSI_EXIT_CODE%\"==\"0\" if not \"%RUSTDESK_MSI_EXIT_CODE%\"==\"{MSI_EXIT_SUCCESS_REBOOT_REQUIRED}\" if not \"%RUSTDESK_MSI_EXIT_CODE%\"==\"{MSI_EXIT_SUCCESS_REBOOT_INITIATED}\" exit /b %RUSTDESK_MSI_EXIT_CODE%\n\
+echo %time% msi remove result %RUSTDESK_MSI_EXIT_CODE% {RKZ_TRACE}\n\
+if \"%RUSTDESK_MSI_EXIT_CODE%\"==\"0\" goto rkz_msi_done\n\
+if \"%RUSTDESK_MSI_EXIT_CODE%\"==\"{MSI_EXIT_SUCCESS_REBOOT_REQUIRED}\" goto rkz_msi_done\n\
+if \"%RUSTDESK_MSI_EXIT_CODE%\"==\"{MSI_EXIT_SUCCESS_REBOOT_INITIATED}\" goto rkz_msi_done\n\
+echo %time% msi removal failed, the installation is taken over {RKZ_TRACE}\n\
+reg add \"{subkey}\" /f /v WindowsInstaller /t REG_DWORD /d 0 {RKZ_TRACE}\n\
+{fallback}\n\
+:rkz_msi_done\n\
 ver > nul"
     )
 }

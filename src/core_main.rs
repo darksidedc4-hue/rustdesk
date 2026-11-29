@@ -383,6 +383,11 @@ pub fn core_main() -> Option<CoreMainAction> {
                 crate::tray::start_tray();
             }
             return None;
+        } else if args[0] == "--rkz-check" {
+            // rkz: the watchdog task of the installer: the service exists and runs
+            #[cfg(windows)]
+            crate::rkz::service_check();
+            return None;
         } else if args[0] == "--install-service" {
             log::info!("start --install-service");
             crate::platform::install_service();
