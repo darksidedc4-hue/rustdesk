@@ -27,10 +27,10 @@ final peerCardUiType = PeerUiType.list.obs;
 
 // rkz: column widths shared by the rows and the header above them, so they stay aligned.
 Widget rkzPeerRow(
-    {required Widget lead,
-    required Widget name,
+    {required Widget name,
     required Widget user,
     required Widget enterprise,
+    required Widget status,
     required Widget tail}) {
   Widget cell(int flex, Widget child) => Expanded(
       flex: flex,
@@ -38,13 +38,17 @@ Widget rkzPeerRow(
           padding: const EdgeInsets.only(right: 16),
           child: Align(alignment: Alignment.centerLeft, child: child)));
   return Row(children: [
-    SizedBox(width: 38, child: Center(child: lead)),
+    const SizedBox(width: 11),
     cell(5, name),
     cell(4, user),
     cell(3, enterprise),
+    cell(4, status),
     SizedBox(width: 40, child: Center(child: tail)),
   ]);
 }
+
+// rkz: the computer picked by a click in the list: its row is marked and offers "Connect".
+final rkzPicked = ''.obs;
 
 bool? hideUsernameOnCard;
 
@@ -98,6 +102,15 @@ class _PeerCardState extends State<_PeerCard>
               widget.connect(context, peer.id);
             } else {
               peerTabModel.select(peer);
+              // rkz: a click on a computer marks its row and puts its ID in "New connection" (the
+              // owner, 30.11)
+              rkzPicked.value = peer.id;
+              if (Get.isRegistered<IDTextEditingController>()) {
+                Get.find<IDTextEditingController>().id = peer.id;
+              }
+              if (Get.isRegistered<TextEditingController>()) {
+                Get.find<TextEditingController>().text = formatID(peer.id);
+              }
             }
           }
         },
@@ -116,68 +129,117 @@ class _PeerCardState extends State<_PeerCard>
         ));
   }
 
-  // rkz: one row of the list with the same columns as the panel site: name, user, enterprise.
-  // The enterprise is the tag of the address book record, the panel writes it there.
+  // rkz: one row of the list: name, user, enterprise (the tag of the address book record, the panel
+  // writes it there) and state. A computer that is off is paler: the eye goes to those one can
+  // connect to now. The row picked by a click is marked and offers "Connect".
   Widget _buildLandscape() {
     final peer = super.widget.peer;
     final hover = false.obs;
     final theme = Theme.of(context);
-    final dim = theme.textTheme.titleLarge?.color?.withOpacity(0.55);
-    final enterprise = peer.tags.join(', ');
+    final base = theme.textTheme.titleLarge?.color;
+    final dark = theme.brightness == Brightness.dark;
     Widget line(String s, TextStyle style) =>
         Text(s, maxLines: 1, overflow: TextOverflow.ellipsis, style: style);
     return MouseRegion(
       onEnter: (_) => hover.value = true,
       onExit: (_) => hover.value = false,
       child: gestureDetector(
-        child: Obx(() => Container(
-              decoration: BoxDecoration(
-                color: hover.value
-                    ? theme.colorScheme.primary.withOpacity(0.08)
-                    : Colors.transparent,
-                border: Border(
-                    bottom: BorderSide(
-                        color: theme.dividerColor.withOpacity(0.35))),
+        child: Obx(() {
+          final picked = rkzPicked.value == peer.id;
+          final fg = base?.withOpacity(peer.online ? 1 : 0.6);
+          final dim = base?.withOpacity(peer.online ? 0.55 : 0.4);
+          final enterprise = peer.tags.join(', ');
+          return AnimatedContainer(
+            duration: const Duration(milliseconds: 140),
+            decoration: BoxDecoration(
+              color: picked
+                  ? theme.colorScheme.primary.withOpacity(0.14)
+                  : hover.value
+                      ? theme.colorScheme.primary.withOpacity(0.07)
+                      : Colors.transparent,
+              border: Border(
+                  left: BorderSide(
+                      color: picked
+                          ? theme.colorScheme.primary
+                          : Colors.transparent,
+                      width: 3),
+                  bottom: BorderSide(
+                      color: theme.dividerColor.withOpacity(0.35))),
+            ),
+            child: rkzPeerRow(
+              name: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  line(
+                      peer.alias.isEmpty ? formatID(peer.id) : peer.alias,
+                      TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: fg)),
+                  rkzRowTags(peer.id, _showNote(peer) ? peer.note : '', dim),
+                ],
               ),
-              child: rkzPeerRow(
-                lead: getOnline(0, peer.online),
-                name: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
+              user: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (peer.username.isNotEmpty)
                     line(
-                        peer.alias.isEmpty ? formatID(peer.id) : peer.alias,
-                        const TextStyle(
-                            fontSize: 14, fontWeight: FontWeight.w600)),
-                    // rkz: who is connected, or when a computer that is off was online; a program
-                    // that did not update; the note
-                    rkzRowNote(peer.id, peer.online,
-                        _showNote(peer) ? peer.note : '', dim),
-                  ],
-                ),
-                user: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (peer.username.isNotEmpty)
-                      line(
-                          peer.username,
-                          const TextStyle(
-                              fontSize: 13, fontWeight: FontWeight.w500)),
-                    if (peer.hostname.isNotEmpty)
-                      line(peer.hostname,
-                          TextStyle(fontSize: 12, color: dim)),
-                  ],
-                ),
-                enterprise: line(
-                    enterprise.isEmpty ? 'не назначено' : enterprise,
-                    TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w500,
-                        color: enterprise.isEmpty ? dim : null)),
-                tail: checkBoxOrActionMoreLandscape(peer, isTile: true),
+                        peer.username,
+                        TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                            color: fg)),
+                  // the ID is in every row: it is what "New connection" takes
+                  line(
+                      [
+                        if (peer.hostname.isNotEmpty) peer.hostname,
+                        formatID(peer.id)
+                      ].join('  ·  '),
+                      TextStyle(fontSize: 12, color: dim)),
+                ],
               ),
-            )),
+              enterprise: line(
+                  enterprise.isEmpty ? 'не назначено' : enterprise,
+                  TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                      color: enterprise.isEmpty ? dim : fg)),
+              status: Row(children: [
+                Expanded(
+                    child: Align(
+                        alignment: Alignment.centerLeft,
+                        child:
+                            rkzRowStatus(peer.id, peer.online, dark, dim))),
+                AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 140),
+                  child: picked
+                      ? SizedBox(
+                          key: const ValueKey('connect'),
+                          height: 28,
+                          child: FilledButton(
+                            style: FilledButton.styleFrom(
+                                backgroundColor: MyTheme.accent,
+                                foregroundColor: Colors.white,
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 12),
+                                textStyle: const TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600),
+                                shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(8))),
+                            onPressed: () => widget.connect(context, peer.id),
+                            child: const Text('Подключиться'),
+                          ),
+                        )
+                      : const SizedBox.shrink(key: ValueKey('none')),
+                ),
+              ]),
+              tail: checkBoxOrActionMoreLandscape(peer, isTile: true),
+            ),
+          );
+        }),
       ),
     );
   }

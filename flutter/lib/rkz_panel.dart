@@ -290,44 +290,66 @@ String _rkzGb(num bytes) {
   return '${gb.toStringAsFixed(gb < 10 ? 1 : 0)} ГБ';
 }
 
-/// The mark of a program that did not update, empty for a current one.
-String rkzStaleNote(String id) {
-  final i = rkzInfo[id];
-  if (i == null) return '';
-  if (i.stale == 'behind') return 'не обновилась: ${i.rel}';
-  if (i.stale == 'old') return 'старая программа ${i.ver}'.trim();
-  return '';
-}
-
-/// The second line of a row in the list: who is connected, or, for a computer that is off, when it
-/// was last online; then a program that did not update, then the note from the panel.
-Widget rkzRowNote(String id, bool online, String note, Color? dim) {
-  final spans = <TextSpan>[];
-  void add(String text, Color? color) {
-    if (text.isEmpty) return;
-    if (spans.isNotEmpty) {
-      spans.add(TextSpan(text: '  ·  ', style: TextStyle(color: dim)));
-    }
-    spans.add(TextSpan(text: text, style: TextStyle(color: color)));
-  }
-
+/// The state of a computer in its row of the list: on, busy (who is connected) or off (and when
+/// it was last online).
+Widget rkzRowStatus(String id, bool online, bool dark, Color? dim) {
+  Widget chip(String text, Color color) => Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+      decoration: BoxDecoration(
+          color: color.withOpacity(0.16),
+          borderRadius: BorderRadius.circular(10)),
+      child: Text(text,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+              fontSize: 12, fontWeight: FontWeight.w600, color: color)));
   final busy = rkzBusy[id];
-  final info = rkzInfo[id];
   if (busy != null) {
-    add(busy.isEmpty ? 'идёт сеанс' : 'занят: $busy', const Color(0xFFD9A441));
-  } else if (!online && info != null && info.last > 0) {
-    add('был в сети: ${rkzWhen(info.last)}', dim);
+    return chip(busy.isEmpty ? 'идёт сеанс' : 'занят: $busy',
+        dark ? const Color(0xFFD9A441) : const Color(0xFF94670F));
   }
-  // our build that did not take the release stands out; the old program is on most computers
-  // until the installer is run there once, so it is only named
-  add(rkzStaleNote(id),
-      info?.stale == 'behind' ? const Color(0xFFC26A4A) : dim);
-  add(note, dim);
-  if (spans.isEmpty) return const SizedBox.shrink();
-  return Text.rich(TextSpan(children: spans),
+  if (online) {
+    return chip(
+        'в сети', dark ? const Color(0xFF5BBF85) : const Color(0xFF23804A));
+  }
+  final last = rkzInfo[id]?.last ?? 0;
+  return Text(last > 0 ? 'не в сети  ·  ${rkzWhen(last)}' : 'не в сети',
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
-      style: const TextStyle(fontSize: 12));
+      style: TextStyle(fontSize: 12, color: dim));
+}
+
+/// Under the name of a computer: a program that did not update, as a small tag (our build that did
+/// not take the release stands out; the old program is only named), then the note from the panel.
+Widget rkzRowTags(String id, String note, Color? dim) {
+  final info = rkzInfo[id];
+  final behind = info?.stale == 'behind';
+  final tag = info == null
+      ? ''
+      : behind
+          ? 'не обновилась: ${info.rel}'
+          : info.stale == 'old'
+              ? 'старая ${info.ver}'.trim()
+              : '';
+  if (tag.isEmpty && note.isEmpty) return const SizedBox.shrink();
+  final color = behind ? const Color(0xFFC26A4A) : dim;
+  return Row(mainAxisSize: MainAxisSize.min, children: [
+    if (tag.isNotEmpty)
+      Container(
+          margin: EdgeInsets.only(top: 2, right: note.isEmpty ? 0 : 8),
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+          decoration: BoxDecoration(
+              border:
+                  Border.all(color: (color ?? Colors.grey).withOpacity(0.4)),
+              borderRadius: BorderRadius.circular(6)),
+          child: Text(tag, style: TextStyle(fontSize: 11, color: color))),
+    if (note.isNotEmpty)
+      Flexible(
+          child: Text(note,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12, color: dim))),
+  ]);
 }
 
 /// Switches a computer on that is off. The panel sends the signal itself in its own network and

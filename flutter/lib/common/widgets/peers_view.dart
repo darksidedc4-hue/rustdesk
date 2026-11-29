@@ -117,12 +117,20 @@ Widget rkzPeerListHeader(BuildContext context) {
         border: Border(
             bottom: BorderSide(
                 color: Theme.of(context).dividerColor.withOpacity(0.6)))),
-    child: rkzPeerRow(
-      lead: const SizedBox.shrink(),
-      name: title('Название', RkzSort.name),
-      user: title('Пользователь', RkzSort.user),
-      enterprise: title('Предприятие', RkzSort.enterprise),
-      tail: const SizedBox.shrink(),
+    child: Padding(
+      // the rows have a mark of this width at their left edge
+      padding: const EdgeInsets.only(left: 3),
+      child: rkzPeerRow(
+        name: title('Название', RkzSort.name),
+        user: title('Пользователь', RkzSort.user),
+        enterprise: title('Предприятие', RkzSort.enterprise),
+        status: Text('Состояние',
+            style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: color?.withOpacity(0.55))),
+        tail: const SizedBox.shrink(),
+      ),
     ),
   );
 }
@@ -469,6 +477,8 @@ class _PeersViewState extends State<_PeersView>
     }
 
     peers.sort((a, b) {
+      // rkz: computers that are on come first (the owner, 30.11), each part in the chosen order
+      if (a.online != b.online) return a.online ? -1 : 1;
       var r = keyOf(a).compareTo(keyOf(b));
       if (r == 0) r = nameOf(a).compareTo(nameOf(b));
       return desc ? -r : r;
