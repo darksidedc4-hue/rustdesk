@@ -603,6 +603,14 @@ class ChatModel with ChangeNotifier {
   }
 
   void onVoiceCallClosed(String reason) {
+    // rkz: the caller is told why the call button went back
+    if (!isConnManager && reason.isEmpty) {
+      if (_voiceCallStatus.value == VoiceCallStatus.waitingForResponse) {
+        showToast('Звонок не приняли');
+      } else if (_voiceCallStatus.value == VoiceCallStatus.connected) {
+        showToast('Собеседник завершил звонок');
+      }
+    }
     _voiceCallStatus.value = VoiceCallStatus.notStarted;
     if (isAndroid) {
       // We can always invoke "on_voice_call_closed"

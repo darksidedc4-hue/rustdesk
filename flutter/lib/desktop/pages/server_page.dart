@@ -981,7 +981,7 @@ class _CmControlPanel extends StatelessWidget {
                       color: Colors.white,
                       size: 14,
                     ),
-                    text: "Audio input",
+                    text: "Микрофон",
                     textColor: Colors.white),
               ),
               Expanded(
@@ -999,6 +999,19 @@ class _CmControlPanel extends StatelessWidget {
                 ),
               )
             ],
+          ),
+        ),
+        // rkz: the buttons alone are easy to miss: say that somebody calls
+        Offstage(
+          offstage: !client.incomingVoiceCall,
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Text(
+              'Вам звонят. Чтобы поговорить, нажмите «Принять»: звук пойдёт через колонки и микрофон этого компьютера.',
+              textAlign: TextAlign.center,
+              maxLines: 3,
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
           ),
         ),
         Offstage(

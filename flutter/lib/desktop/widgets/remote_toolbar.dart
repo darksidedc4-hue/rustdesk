@@ -848,6 +848,8 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
       toolbarItems.add(_KeyboardMenu(id: widget.id, ffi: widget.ffi));
     }
     if (kRkzRemoved) toolbarItems.add(_ChatMenu(id: widget.id, ffi: widget.ffi));
+    // rkz: the voice call is back (the owner, 30.11): one button, the person at the computer accepts it
+    if (!isWeb) toolbarItems.add(_VoiceCallMenu(id: widget.id, ffi: widget.ffi));
     // rkz: recording is back (the owner, 29.11): the file stays on this computer
     if (!isWeb) toolbarItems.add(_RecordMenu());
     toolbarItems.add(_CloseMenu(id: widget.id, ffi: widget.ffi));
@@ -2886,6 +2888,10 @@ class _ChatMenuState extends State<_ChatMenu> {
   }
 }
 
+// rkz: the call button is blue while the call goes; the other buttons of the panel are green
+const Color _kRkzCallColor = Color(0xFF3D7CC9);
+const Color _kRkzCallHoverColor = Color(0xFF3369AD);
+
 class _VoiceCallMenu extends StatelessWidget {
   final String id;
   final FFI ffi;
@@ -2927,7 +2933,7 @@ class _VoiceCallMenu extends StatelessWidget {
         audioInput,
         Divider(),
         MenuButton(
-          child: Text(translate('End call')),
+          child: const Text('Завершить звонок'),
           onPressed: () => bind.sessionCloseVoiceCall(sessionId: ffi.sessionId),
           ffi: ffi,
         ),
@@ -2941,15 +2947,23 @@ class _VoiceCallMenu extends StatelessWidget {
             return buildCallWaiting(context);
           case VoiceCallStatus.connected:
             return _IconSubmenuButton(
-              tooltip: 'Voice call',
+              tooltip: 'Идёт разговор: микрофон и завершение звонка',
               svg: 'assets/voice_call.svg',
-              color: _ToolbarTheme.blueColor,
-              hoverColor: _ToolbarTheme.hoverBlueColor,
+              color: _kRkzCallColor,
+              hoverColor: _kRkzCallHoverColor,
               menuChildrenGetter: menuChildrenGetter,
               ffi: ffi,
             );
           default:
-            return Offstage();
+            return _IconMenuButton(
+              assetName: 'assets/voice_call.svg',
+              tooltip:
+                  'Позвонить: человек за компьютером примет звонок, и вы услышите друг друга',
+              onPressed: () =>
+                  bind.sessionRequestVoiceCall(sessionId: ffi.sessionId),
+              color: _ToolbarTheme.blueColor,
+              hoverColor: _ToolbarTheme.hoverBlueColor,
+            );
         }
       },
     );
@@ -2958,7 +2972,7 @@ class _VoiceCallMenu extends StatelessWidget {
   Widget buildCallWaiting(BuildContext context) {
     return _IconMenuButton(
       assetName: "assets/call_wait.svg",
-      tooltip: "Waiting",
+      tooltip: "Ждём, пока примут звонок. Нажмите, чтобы отменить",
       onPressed: () => bind.sessionCloseVoiceCall(sessionId: ffi.sessionId),
       color: _ToolbarTheme.redColor,
       hoverColor: _ToolbarTheme.hoverRedColor,
