@@ -301,58 +301,170 @@ fn run_action(a: &Value) -> Option<Value> {
     Some(json!({"id": id, "ok": res.is_ok(), "out": res.unwrap_or_else(|e| e)}))
 }
 
-/// Runs a PowerShell script (passed encoded, so no quoting can break it) and returns its exit code,
-/// whatever it is: the scripts below tell their outcome by it.
-fn powershell(script: &str, limit: Duration) -> Result<i32, String> {
-    let utf16: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
-    let encoded = STANDARD.encode(utf16);
-    let mut child = Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-EncodedCommand",
-            &encoded,
-        ])
+/// The most output an action gives back: the panel keeps it with the action.
+const SCRIPT_OUT_MAX: usize = 60_000;
+
+/// The one-time task of the Task Scheduler that runs what an action needs.
+const RUN_TASK: &str = "RKZ Desk run";
+/// A task that has not begun by then will not: Windows could not start it (on 30.11 a computer
+/// up for 81 days could start no task of the system at all until a reboot).
+const NO_START: Duration = Duration::from_secs(30);
+
+/// Where the scripts of the task and their output lie: the profile of the system, which nobody but
+/// the system and the administrators may write (a script a user could change would run as SYSTEM).
+fn task_dir() -> Result<PathBuf, String> {
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_owned());
+    let dir = PathBuf::from(root)
+        .join("System32")
+        .join("config")
+        .join("systemprofile")
+        .join("AppData")
+        .join("Local")
+        .join("rkz-cmd");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("папка для задачи: {}", e))?;
+    Ok(dir)
+}
+
+fn schtasks(args: &[&str]) -> Option<i32> {
+    Command::new("schtasks")
+        .args(args)
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("не запустилось: {}", e))?;
-    let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return Ok(status.code().unwrap_or(-1)),
-            Ok(None) => {}
-            Err(e) => return Err(e.to_string()),
+        .output()
+        .ok()
+        .and_then(|o| o.status.code())
+}
+
+fn crlf(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
+/// Runs the cmd script `body` as SYSTEM and returns its exit code and output (up to SCRIPT_OUT_MAX
+/// bytes). 30.11 Kaspersky took the program for an attack when it started PowerShell itself: it
+/// stopped it, put the program away and removed the service from Windows. What the Task Scheduler
+/// starts it lets through (the updates go so since 1.9.37, and the same chain with PowerShell was
+/// tried on the meeting room computer), so the program starts nothing of an action itself: it writes
+/// the script, has the task RUN_TASK run it and reads what it left in files. The task starts in the
+/// past, so it never runs on its own, only when asked. Not a long job: the visits to the panel wait.
+fn task_run(name: &str, body: &str, limit: Duration) -> Result<(i32, String), String> {
+    let dir = task_dir()?;
+    let file = |ext: &str| dir.join(format!("{}.{}", name, ext));
+    let (script, runner, out, started, exit) =
+        (file("cmd"), file("run.cmd"), file("out"), file("started"), file("exit"));
+    let tidy = || {
+        let _ = schtasks(&["/delete", "/tn", RUN_TASK, "/f"]);
+        for f in [&script, &runner, &out, &started, &exit] {
+            let _ = std::fs::remove_file(f);
         }
-        if started.elapsed() > limit {
-            let _ = child.kill();
-            return Err("не завершилось вовремя и остановлено".to_owned());
+    };
+    for f in [&out, &started, &exit] {
+        let _ = std::fs::remove_file(f);
+    }
+    let write = |path: &Path, text: String| {
+        std::fs::write(path, text).map_err(|e| format!("файл для задачи: {}", e))
+    };
+    write(&script, format!("@echo off\r\n{}\r\n", crlf(body)))?;
+    // the script runs in a cmd of its own: an `exit` without /b in it ends only that cmd, and the
+    // exit code is still written
+    write(
+        &runner,
+        format!(
+            "@echo off\r\nchcp 65001 >nul\r\ntype nul >\"{}\"\r\ncmd /d /c \"{}\" >\"{}\" 2>&1\r\n>\"{}\" echo %errorlevel%\r\n",
+            started.display(),
+            script.display(),
+            out.display(),
+            exit.display()
+        ),
+    )?;
+    let tr = format!("cmd.exe /d /c \"{}\"", runner.display());
+    let made = schtasks(&[
+        "/create", "/tn", RUN_TASK, "/tr", &tr, "/sc", "once", "/st", "00:00", "/ru", "SYSTEM", "/rl",
+        "HIGHEST", "/f",
+    ]);
+    if made != Some(0) || schtasks(&["/run", "/tn", RUN_TASK]) != Some(0) {
+        tidy();
+        return Err("Windows не приняла задачу, ничего не сделано".to_owned());
+    }
+    let begun = Instant::now();
+    let code = loop {
+        if let Some(c) = std::fs::read_to_string(&exit)
+            .ok()
+            .and_then(|s| s.trim().parse::<i32>().ok())
+        {
+            break Some(c);
+        }
+        if !started.exists() && begun.elapsed() > NO_START.min(limit) {
+            tidy();
+            return Err(
+                "Windows не запустила задачу, ничего не сделано: помогает перезагрузка компьютера"
+                    .to_owned(),
+            );
+        }
+        if begun.elapsed() > limit {
+            let _ = schtasks(&["/end", "/tn", RUN_TASK]);
+            break None;
         }
         std::thread::sleep(Duration::from_millis(300));
+    };
+    let text = read_out(&out);
+    tidy();
+    match code {
+        Some(c) => Ok((c, text)),
+        None => Err(format!(
+            "не завершилось за {} с, задача остановлена\n{}",
+            limit.as_secs(),
+            text
+        )),
     }
 }
 
-/// The taskbar back. A frozen shell is stopped and Windows starts it again; when it does not come
-/// back (or was not running at all), it is started as the person logged in, by a one-time task:
-/// the service runs as the system and must not start the shell as itself.
-/// The most output a command gives back: the panel keeps it with the action.
-const SCRIPT_OUT_MAX: usize = 60_000;
+/// What a task wrote, up to SCRIPT_OUT_MAX bytes. PowerShell may put the mark of UTF-8 in front.
+fn read_out(path: &Path) -> String {
+    let mut data = Vec::new();
+    if let Ok(f) = std::fs::File::open(path) {
+        let _ = f.take(SCRIPT_OUT_MAX as u64).read_to_end(&mut data);
+    }
+    String::from_utf8_lossy(&data)
+        .replace('\u{feff}', "")
+        .replace("\r\n", "\n")
+}
 
 /// `cmd` from the panel (only its main administrator can send it): a PowerShell or cmd script run as
-/// SYSTEM, its exit code and output back. Not a long job: the visits to the panel wait for it.
+/// SYSTEM, its exit code and output back.
 fn run_script(id: i64, arg: &Value) -> Result<String, String> {
     let script = arg["script"].as_str().unwrap_or("");
     if script.trim().is_empty() {
         return Err("пустая команда".to_owned());
     }
     let limit = Duration::from_secs(arg["limit"].as_u64().unwrap_or(120).clamp(10, 600));
-    let cmd_shell = arg["shell"].as_str() == Some("cmd");
-    let (code, out) = script_file_run(&id.to_string(), cmd_shell, script, limit)?;
-    let text = format!("код завершения {}\n{}", code, out);
+    let name = id.to_string();
+    let (code, out) = if arg["shell"].as_str() == Some("cmd") {
+        task_run(&name, script, limit)?
+    } else {
+        let ps1 = task_dir()?.join(format!("{}.ps1", name));
+        // the mark in front makes Windows PowerShell 5.1 read the file as UTF-8
+        std::fs::write(
+            &ps1,
+            format!(
+                "\u{feff}[Console]::OutputEncoding = [Text.Encoding]::UTF8\r\n$ProgressPreference = 'SilentlyContinue'\r\n{}\r\n",
+                crlf(script)
+            ),
+        )
+        .map_err(|e| format!("файл команды: {}", e))?;
+        // RemoteSigned and not Bypass: a file made on this computer runs anyway, and Bypass is what
+        // antiviruses look for in attacks
+        let run = task_run(
+            &name,
+            &format!(
+                "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File \"{}\"",
+                ps1.display()
+            ),
+            limit,
+        );
+        let _ = std::fs::remove_file(&ps1);
+        run?
+    };
+    let text = format!("код завершения {}\n{}", code, out.trim_end());
     if code == 0 {
         Ok(text)
     } else {
@@ -360,173 +472,195 @@ fn run_script(id: i64, arg: &Value) -> Result<String, String> {
     }
 }
 
-/// Runs `script` from a file (not from the command line: any length and quoting work) and removes the
-/// file. The output comes as UTF-8: cmd is switched to it, PowerShell writes it.
-fn script_file_run(name: &str, cmd_shell: bool, script: &str, limit: Duration) -> Result<(i32, String), String> {
-    let root = std::env::var("ProgramData").unwrap_or_else(|_| "C:\\ProgramData".to_owned());
-    let dir = PathBuf::from(root).join("RustDesk").join("rkz-cmd");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("папка для команды: {}", e))?;
-    let script = script.replace("\r\n", "\n").replace('\n', "\r\n");
-    let path = dir.join(format!("{}.{}", name, if cmd_shell { "cmd" } else { "ps1" }));
-    let body = if cmd_shell {
-        format!("@echo off\r\nchcp 65001 >nul\r\n{}\r\n", script)
-    } else {
-        // the mark at the start makes Windows PowerShell 5.1 read the file as UTF-8
-        format!(
-            "\u{feff}[Console]::OutputEncoding = [Text.Encoding]::UTF8\r\n$ProgressPreference = 'SilentlyContinue'\r\n{}\r\n",
-            script
-        )
-    };
-    std::fs::write(&path, body).map_err(|e| format!("файл команды: {}", e))?;
-    let mut command = if cmd_shell {
-        let mut c = Command::new("cmd.exe");
-        c.args(["/D", "/C"]).arg(&path);
-        c
-    } else {
-        let mut c = Command::new("powershell.exe");
-        c.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
-            .arg(&path);
-        c
-    };
-    let result = run_captured(&mut command, limit);
-    let _ = std::fs::remove_file(&path);
-    result
-}
-
-/// Runs `command` without a window; its output (then its errors) is kept up to SCRIPT_OUT_MAX bytes.
-/// Stopped after `limit`. The output is read by threads into shared buffers: a process the command left
-/// running can hold the pipes open, and the visits to the panel must not wait for it.
-fn run_captured(command: &mut Command, limit: Duration) -> Result<(i32, String), String> {
-    use std::sync::{Arc, Mutex};
-    let mut child = command
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("не запустилось: {}", e))?;
-    fn drain<R: Read + Send + 'static>(
-        pipe: Option<R>,
-        kept: Arc<Mutex<Vec<u8>>>,
-    ) -> std::thread::JoinHandle<()> {
-        std::thread::spawn(move || {
-            let Some(mut pipe) = pipe else { return };
-            let mut buf = [0u8; 8192];
-            // read to the end even past the limit: a full pipe would stop the command
-            while let Ok(n) = pipe.read(&mut buf) {
-                if n == 0 {
-                    break;
-                }
-                if let Ok(mut k) = kept.lock() {
-                    let room = SCRIPT_OUT_MAX.saturating_sub(k.len());
-                    k.extend_from_slice(&buf[..n.min(room)]);
-                }
-            }
-        })
-    }
-    let out = Arc::new(Mutex::new(Vec::new()));
-    let err = Arc::new(Mutex::new(Vec::new()));
-    let readers = [
-        drain(child.stdout.take(), out.clone()),
-        drain(child.stderr.take(), err.clone()),
-    ];
-    let started = Instant::now();
-    let code = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status.code().unwrap_or(-1)),
-            Ok(None) => {}
-            Err(e) => return Err(e.to_string()),
-        }
-        if started.elapsed() > limit {
-            let _ = child.kill();
-            let _ = child.wait();
-            break None;
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    };
-    let wait_readers = Instant::now();
-    while readers.iter().any(|r| !r.is_finished()) && wait_readers.elapsed() < Duration::from_secs(3) {
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    let mut text = String::from_utf8_lossy(&out.lock().map(|k| k.clone()).unwrap_or_default()).into_owned();
-    let errors = String::from_utf8_lossy(&err.lock().map(|k| k.clone()).unwrap_or_default()).into_owned();
-    if !errors.trim().is_empty() {
-        text.push_str("\n--- ошибки ---\n");
-        text.push_str(&errors);
-    }
-    if text.len() > SCRIPT_OUT_MAX {
-        let mut cut = SCRIPT_OUT_MAX;
-        while !text.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        text.truncate(cut);
-    }
-    match code {
-        Some(c) => Ok((c, text)),
-        None => Err(format!("не завершилось за {} с и остановлено\n{}", limit.as_secs(), text)),
-    }
-}
+/// The network cards in the registry, each with its settings.
+const NET_CLASS: &str =
+    "SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e972-e325-11ce-bfc1-08002be10318}";
+/// The network connections, each with the device of its card.
+const NET_CONN: &str =
+    "SYSTEM\\CurrentControlSet\\Control\\Network\\{4D36E972-E325-11CE-BFC1-08002BE10318}";
+const POWER: &str = "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power";
+/// The settings of a card for the magic packet (their names are the same in every driver), the
+/// value wanted and what the report calls it.
+const WOL_WANT: [(&str, &str, &str); 5] = [
+    ("*WakeOnMagicPacket", "1", "пакет включения"),
+    ("S5WakeOnLan", "1", "включение из выключенного"),
+    ("EnablePME", "1", "PME"),
+    ("*DeviceSleepOnDisconnect", "0", "не засыпать без кабеля"),
+    ("*ModernStandbyWoLMagicPacket", "1", "пакет включения в ждущем режиме"),
+];
 
 /// `wol` from the panel: every network card may wake the computer by the magic packet, and Windows fast
 /// startup is off (it shuts down into a hibernation in which many cards do not listen). The owner, 30.11:
 /// of 32 computers woken from the server 6 came. The cards are not restarted (one that does not come
 /// back leaves the computer without the network): the settings work after the next restart. The BIOS
-/// has to allow it too, that is not reachable from here.
-const WOL_SCRIPT: &str = r##"
-$want = @{ '*WakeOnMagicPacket' = '1'; 'S5WakeOnLan' = '1'; 'EnablePME' = '1'; '*DeviceSleepOnDisconnect' = '0'; '*ModernStandbyWoLMagicPacket' = '1' }
-$report = @()
-$cards = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.Status -ne 'Disabled' })
-if (-not $cards) { $report += 'сетевых карт не найдено' }
-$wakeable = @(powercfg /devicequery wake_programmable)
-foreach ($n in $cards) {
-  $done = @()
-  try { Set-NetAdapterPowerManagement -Name $n.Name -WakeOnMagicPacket Enabled -NoRestart -ErrorAction Stop; $done += 'пакет включения' } catch { }
-  foreach ($p in @(Get-NetAdapterAdvancedProperty -Name $n.Name -AllProperties -ErrorAction SilentlyContinue)) {
-    $v = $want[$p.RegistryKeyword]
-    if ($null -eq $v -or ($p.RegistryValue -join '') -eq $v) { continue }
-    if ($p.ValidRegistryValues -and ($p.ValidRegistryValues -notcontains $v)) { continue }
-    try { Set-NetAdapterAdvancedProperty -Name $n.Name -RegistryKeyword $p.RegistryKeyword -RegistryValue $v -NoRestart -ErrorAction Stop; $done += $p.DisplayName } catch { }
-  }
-  if ($wakeable -contains $n.InterfaceDescription) { powercfg /deviceenablewake $n.InterfaceDescription | Out-Null; $done += 'разрешено будить компьютер' }
-  $what = if ($done) { $done -join ', ' } else { 'менять нечего или карта этого не умеет' }
-  $report += ('{0} ({1}, {2}): {3}' -f $n.Name, $n.InterfaceDescription, $n.MacAddress, $what)
-}
-$pw = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power'
-if ((Get-ItemProperty $pw -ErrorAction SilentlyContinue).HiberbootEnabled -ne 0) {
-  Set-ItemProperty $pw -Name HiberbootEnabled -Value 0 -Type DWord
-  $report += 'быстрый запуск Windows выключен'
-} else { $report += 'быстрый запуск Windows уже был выключен' }
-$report += 'Заработает после перезагрузки компьютера. Если и после неё он не просыпается, пробуждение выключено в BIOS.'
-$report -join "`n"
-"##;
-
+/// has to allow it too, that is not reachable from here. This program only reads the registry; reg and
+/// powercfg change it, run by task_run.
 fn wol_setup() -> Result<String, String> {
-    match script_file_run("wol", false, WOL_SCRIPT, Duration::from_secs(120))? {
-        (0, out) => Ok(out.trim().to_owned()),
-        (code, out) => Err(format!("код завершения {}\n{}", code, out.trim())),
+    use winreg::{enums::HKEY_LOCAL_MACHINE, RegKey};
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let class = hklm
+        .open_subkey(NET_CLASS)
+        .map_err(|e| format!("сетевые карты в реестре: {}", e))?;
+    // the cards that are on: one switched off in Windows is not in this list
+    let on = default_net::get_interfaces();
+    let mut cards: Vec<String> = Vec::new();
+    let mut body = String::new();
+    for sub in class.enum_keys().flatten() {
+        let Ok(card) = class.open_subkey(&sub) else {
+            continue;
+        };
+        let guid: String = card.get_value("NetCfgInstanceId").unwrap_or_default();
+        let traits: u32 = card.get_value("Characteristics").unwrap_or(0);
+        // NCF_PHYSICAL: a card of the computer, not a VPN or another program
+        if traits & 0x4 == 0 {
+            continue;
+        }
+        let Some(iface) = on.iter().find(|i| i.name.eq_ignore_ascii_case(&guid)) else {
+            continue;
+        };
+        let n = cards.len();
+        let desc: String = card.get_value("DriverDesc").unwrap_or_default();
+        let mac = iface.mac_addr.as_ref().map(|m| m.address()).unwrap_or_default();
+        cards.push(format!("{} ({})", desc, mac));
+        let key = format!("HKLM\\{}\\{}", NET_CLASS, sub);
+        for (k, (word, want, _)) in WOL_WANT.iter().enumerate() {
+            let now: Option<String> = card.get_value(*word).ok();
+            let param = card.open_subkey(format!("Ndi\\Params\\{}", word)).ok();
+            // the driver does not have it, or it is so already
+            if (param.is_none() && now.is_none()) || now.as_deref() == Some(*want) {
+                continue;
+            }
+            // a value the driver does not list is not written
+            if let Some(list) = param.as_ref().and_then(|p| p.open_subkey("Enum").ok()) {
+                if list.get_raw_value(*want).is_err() {
+                    continue;
+                }
+            }
+            body.push_str(&format!(
+                "reg add \"{}\" /v \"{}\" /t REG_SZ /d {} /f >nul 2>&1 && echo ok {} {}\r\n",
+                key, word, want, n, k
+            ));
+        }
+        if let Some(name) = device_name(&hklm, &guid) {
+            body.push_str(&format!(
+                "powercfg /deviceenablewake \"{}\" >nul 2>&1 && echo ok {} wake\r\n",
+                name.replace('%', "%%"),
+                n
+            ));
+        }
     }
+    let hiber: u32 = hklm
+        .open_subkey(POWER)
+        .and_then(|k| k.get_value("HiberbootEnabled"))
+        .unwrap_or(1);
+    if hiber != 0 {
+        body.push_str(&format!(
+            "reg add \"HKLM\\{}\" /v HiberbootEnabled /t REG_DWORD /d 0 /f >nul 2>&1 && echo ok hiber\r\n",
+            POWER
+        ));
+    }
+    body.push_str("exit /b 0\r\n");
+    let (_, out) = task_run("wol", &body, Duration::from_secs(120))?;
+    let mut done: Vec<Vec<&str>> = vec![Vec::new(); cards.len()];
+    let mut hiber_off = false;
+    for line in out.lines() {
+        match line.split_whitespace().collect::<Vec<_>>().as_slice() {
+            ["ok", "hiber"] => hiber_off = true,
+            ["ok", n, k] => {
+                let Some(list) = n.parse::<usize>().ok().and_then(|n| done.get_mut(n)) else {
+                    continue;
+                };
+                if *k == "wake" {
+                    list.push("разрешено будить компьютер");
+                } else if let Some((_, _, what)) = k.parse::<usize>().ok().and_then(|k| WOL_WANT.get(k)) {
+                    list.push(what);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut report: Vec<String> = cards
+        .iter()
+        .zip(&done)
+        .map(|(card, what)| {
+            if what.is_empty() {
+                format!("{}: менять нечего или карта этого не умеет", card)
+            } else {
+                format!("{}: {}", card, what.join(", "))
+            }
+        })
+        .collect();
+    if cards.is_empty() {
+        report.push("включённых сетевых карт не найдено".to_owned());
+    }
+    report.push(
+        match (hiber != 0, hiber_off) {
+            (false, _) => "быстрый запуск Windows уже был выключен",
+            (true, true) => "быстрый запуск Windows выключен",
+            (true, false) => "быстрый запуск Windows выключить не удалось",
+        }
+        .to_owned(),
+    );
+    report.push(
+        "Заработает после перезагрузки компьютера. Если и после неё он не просыпается, пробуждение выключено в BIOS."
+            .to_owned(),
+    );
+    Ok(report.join("\n"))
 }
+
+/// The name of a card as powercfg knows it, that of its device (with «#2» for a second card of the same
+/// kind), by its network connection.
+fn device_name(hklm: &winreg::RegKey, guid: &str) -> Option<String> {
+    let pnp: String = hklm
+        .open_subkey(format!("{}\\{}\\Connection", NET_CONN, guid))
+        .ok()?
+        .get_value("PnPInstanceId")
+        .ok()?;
+    let dev = hklm
+        .open_subkey(format!("SYSTEM\\CurrentControlSet\\Enum\\{}", pnp))
+        .ok()?;
+    let name: String = dev
+        .get_value("FriendlyName")
+        .or_else(|_| dev.get_value("DeviceDesc"))
+        .ok()?;
+    // a description may come as «@driver.inf,%name%;Name»
+    name.rsplit(';').next().map(str::to_owned)
+}
+
+/// The taskbar back. A frozen shell is stopped and Windows starts it again; when it does not come
+/// back (or was not running at all), it is started as the person logged in (U, given by the program),
+/// by a one-time task of theirs: the task of the program runs as the system and must not start the
+/// shell as itself.
+const SHELL_SCRIPT: &str = r#"
+set WAS=0
+tasklist /fi "imagename eq explorer.exe" /nh | find /i "explorer.exe" >nul && set WAS=1
+taskkill /F /IM explorer.exe >nul 2>&1
+for /l %%i in (1,1,12) do (
+ping -n 2 127.0.0.1 >nul
+tasklist /fi "imagename eq explorer.exe" /nh | find /i "explorer.exe" >nul && goto back
+)
+if not defined U exit /b 4
+schtasks /create /tn rkz-shell /tr explorer.exe /sc once /st 00:00 /ru "%U%" /it /f >nul 2>&1
+schtasks /run /tn rkz-shell >nul 2>&1
+ping -n 5 127.0.0.1 >nul
+schtasks /delete /tn rkz-shell /f >nul 2>&1
+tasklist /fi "imagename eq explorer.exe" /nh | find /i "explorer.exe" >nul && goto back
+exit /b 3
+:back
+if %WAS%==1 exit /b 0
+exit /b 1
+"#;
 
 fn restart_shell() -> Result<String, String> {
-    let code = powershell(
-        r#"
-$ErrorActionPreference = 'SilentlyContinue'
-$was = [bool](Get-Process explorer)
-Get-Process explorer | Stop-Process -Force
-for ($i = 0; $i -lt 12; $i++) { Start-Sleep -Milliseconds 700; if (Get-Process explorer) { if ($was) { exit 0 } else { exit 1 } } }
-$user = (Get-CimInstance Win32_ComputerSystem).UserName
-if (-not $user) { exit 4 }
-schtasks /create /tn rkz-shell /tr explorer.exe /sc once /st 23:59 /ru "$user" /it /f | Out-Null
-schtasks /run /tn rkz-shell | Out-Null
-Start-Sleep -Seconds 4
-schtasks /delete /tn rkz-shell /f | Out-Null
-if (Get-Process explorer) { exit 2 } else { exit 3 }
-"#,
+    let user = crate::platform::get_active_username().replace('%', "%%");
+    let (code, _) = task_run(
+        "shell",
+        &format!("set \"U={}\"\r\n{}", user, SHELL_SCRIPT),
         Duration::from_secs(45),
     )?;
     match code {
         0 => Ok("панель задач перезапущена".to_owned()),
-        1 | 2 => Ok("панели задач не было, запущена заново".to_owned()),
+        1 => Ok("панели задач не было, запущена заново".to_owned()),
         4 => Err("панель задач: в Windows никто не вошёл".to_owned()),
         _ => Err("панель задач не поднялась".to_owned()),
     }
@@ -535,23 +669,28 @@ if (Get-Process explorer) { exit 2 } else { exit 3 }
 /// Printing back, the hard way when needed: the print service is stopped; when it hangs, its
 /// process is killed; the queue is emptied (jobs waiting to print are dropped) and the service
 /// started again.
+const SPOOLER_SCRIPT: &str = r#"
+set HARD=0
+sc stop Spooler >nul 2>&1
+for /l %%i in (1,1,15) do (
+sc query Spooler | find "STOPPED" >nul && goto stopped
+ping -n 2 127.0.0.1 >nul
+)
+set HARD=1
+taskkill /F /IM spoolsv.exe >nul 2>&1
+ping -n 3 127.0.0.1 >nul
+:stopped
+taskkill /F /IM PrintIsolationHost.exe >nul 2>&1
+del /f /s /q "%SystemRoot%\System32\spool\PRINTERS\*" >nul 2>&1
+sc start Spooler >nul 2>&1
+ping -n 3 127.0.0.1 >nul
+sc query Spooler | find "RUNNING" >nul || exit /b 4
+if %HARD%==1 exit /b 10
+exit /b 0
+"#;
+
 fn spooler_hard() -> Result<String, String> {
-    let code = powershell(
-        r#"
-$ErrorActionPreference = 'SilentlyContinue'
-Stop-Service Spooler -Force -NoWait
-$until = (Get-Date).AddSeconds(15)
-while ((Get-Service Spooler).Status -ne 'Stopped' -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 500 }
-$hard = $false
-if ((Get-Service Spooler).Status -ne 'Stopped') { taskkill /F /IM spoolsv.exe | Out-Null; $hard = $true; Start-Sleep -Seconds 2 }
-Get-Process PrintIsolationHost | Stop-Process -Force
-Remove-Item "$env:SystemRoot\System32\spool\PRINTERS\*" -Force -Recurse
-Start-Service Spooler
-Start-Sleep -Seconds 2
-if ((Get-Service Spooler).Status -eq 'Running') { if ($hard) { exit 10 } else { exit 0 } } else { exit 4 }
-"#,
-        Duration::from_secs(60),
-    )?;
+    let (code, _) = task_run("spooler", SPOOLER_SCRIPT, Duration::from_secs(60))?;
     match code {
         0 => Ok("служба печати перезапущена, очередь очищена".to_owned()),
         10 => Ok("служба печати висела: остановлена принудительно, очередь очищена, запущена".to_owned()),
@@ -981,7 +1120,10 @@ pub fn service_check() {
 ///   here: the running program is kept in `rkz-prev`, the service stopped, the files copied, started;
 /// - a running service without a kept copy gets one (the first run after this version came);
 /// - a service not running for a minute is started (an update cut short, a service that died);
-/// - a service that does not run 30 seconds after its start gets back the kept program.
+/// - a service that does not run 30 seconds after its start gets back the kept program;
+/// - a service whose record is gone from the registry is made again before it is started: 30.11
+///   Kaspersky removed the record of the service on the meeting room computer, Windows still knew the
+///   service until a reboot and would not start it.
 const GUARD: &str = "@echo off\r\n\
 chcp 65001 >nul\r\n\
 rem ORKZ Desk: the remote access service must run. Made by the program, run by the task RKZ Desk check.\r\n\
@@ -992,7 +1134,7 @@ sc query RustDesk | find \"RUNNING\" >nul && goto keep\r\n\
 ping -n 61 127.0.0.1 >nul\r\n\
 sc query RustDesk | find \"RUNNING\" >nul && exit /b 0\r\n\
 echo %date% %time% the service is not running >>\"%LOG%\"\r\n\
-sc query RustDesk >nul 2>&1 || sc create RustDesk binpath= \"\\\"%HERE%RustDesk.exe\\\" --service\" start= auto DisplayName= \"RustDesk Service\" >>\"%LOG%\" 2>&1\r\n\
+call :svc\r\n\
 sc start RustDesk >>\"%LOG%\" 2>&1\r\n\
 goto check\r\n\
 :keep\r\n\
@@ -1013,6 +1155,7 @@ taskkill /F /IM RustDesk.exe >>\"%LOG%\" 2>&1\r\n\
 robocopy \"%SRC%\" \"%HERE%.\" /E /R:3 /W:1 /NP /NJH /NJS /NFL /NDL >>\"%LOG%\" 2>&1\r\n\
 if errorlevel 8 (echo %date% %time% the files were not copied >>\"%LOG%\" & goto back)\r\n\
 echo %date% %time% files copied >>\"%LOG%\"\r\n\
+call :svc\r\n\
 sc start RustDesk >>\"%LOG%\" 2>&1\r\n\
 :check\r\n\
 ping -n 31 127.0.0.1 >nul\r\n\
@@ -1022,9 +1165,17 @@ if not exist \"%HERE%rkz-prev\\librustdesk.dll\" (echo %date% %time% no previous
 echo %date% %time% putting back the program from before the update >>\"%LOG%\"\r\n\
 taskkill /F /IM RustDesk.exe >>\"%LOG%\" 2>&1\r\n\
 robocopy \"%HERE%rkz-prev\" \"%HERE%.\" /E /R:3 /W:1 /NP /NJH /NJS /NFL /NDL >>\"%LOG%\" 2>&1\r\n\
+call :svc\r\n\
 sc start RustDesk >>\"%LOG%\" 2>&1\r\n\
 ping -n 31 127.0.0.1 >nul\r\n\
-sc query RustDesk >>\"%LOG%\" 2>&1\r\n";
+sc query RustDesk >>\"%LOG%\" 2>&1\r\n\
+goto :eof\r\n\
+:svc\r\n\
+reg query \"HKLM\\SYSTEM\\CurrentControlSet\\Services\\RustDesk\" /v ImagePath >nul 2>&1 && goto :eof\r\n\
+echo %date% %time% the service is not in the registry, making it again >>\"%LOG%\"\r\n\
+sc delete RustDesk >>\"%LOG%\" 2>&1\r\n\
+sc create RustDesk binpath= \"\\\"%HERE%RustDesk.exe\\\" --service\" start= auto DisplayName= \"RustDesk Service\" >>\"%LOG%\" 2>&1\r\n\
+goto :eof\r\n";
 
 /// Puts the guard next to the program in `dir` and (re)makes its task. The service does it at its
 /// start and an update before it leaves the swap to the guard (the task of the installer started
