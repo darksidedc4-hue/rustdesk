@@ -802,8 +802,7 @@ fn run(program: &str, args: &[&str], limit: Duration) -> Result<i32, String> {
         match child.try_wait() {
             Ok(Some(status)) => {
                 let code = status.code().unwrap_or(-1);
-                // 3010: an installer finished and asks for a reboot
-                return if status.success() || code == 3010 {
+                return if status.success() {
                     Ok(code)
                 } else {
                     Err(format!("завершилось с кодом {}", code))
@@ -841,28 +840,34 @@ fn file_action(arg: &Value, install: bool) -> Result<String, String> {
         download(fid, &desktop.join(name), size, sha)?;
         return Ok("файл на рабочем столе".to_owned());
     }
-    let dir = PathBuf::from(std::env::var("ProgramData").unwrap_or_else(|_| "C:\\ProgramData".to_owned()))
-        .join("RustDesk")
-        .join("rkz-files")
-        .join(fid);
+    // the parameters go into a cmd script (see below): a sign of cmd in them would change what it runs
+    let extra = arg["args"].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
+    if extra.contains(|c: char| "&|<>^%".contains(c)) {
+        return Err("в параметрах установки недопустимые знаки: & | < > ^ %".to_owned());
+    }
+    // The installer is run by the Task Scheduler (see task_run), not by this program: 30.11 Kaspersky
+    // took this program for an attack when it started a program itself. It is kept where only the
+    // system and the administrators may write: it runs as SYSTEM, and a file a user could replace
+    // would run so too.
+    let dir = task_dir()?.join(format!("file-{}", fid));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join(name);
     let res = download(fid, &path, size, sha).and_then(|_| {
-        let extra: Vec<&str> = arg["args"].as_str().unwrap_or("").split_whitespace().collect();
-        let limit = Duration::from_secs(20 * 60);
-        let p = path.to_string_lossy().to_string();
-        let code = if name.to_lowercase().ends_with(".msi") {
-            let mut all = vec!["/i", p.as_str(), "/qn", "/norestart"];
-            all.extend(extra);
-            run("msiexec", &all, limit)?
+        // inside quotes cmd still expands %
+        let p = path.display().to_string().replace('%', "%%");
+        let line = if name.to_lowercase().ends_with(".msi") {
+            format!("msiexec /i \"{}\" /qn /norestart {}", p, extra)
         } else {
-            run(&p, &extra, limit)?
+            format!("\"{}\" {}", p, extra)
         };
-        Ok(if code == 3010 {
-            "установлено, нужна перезагрузка".to_owned()
-        } else {
-            "установлено".to_owned()
-        })
+        // a script waits for every program it starts, msiexec too, and keeps its exit code
+        let (code, out) = task_run("install", &line, Duration::from_secs(20 * 60))?;
+        match code {
+            0 => Ok("установлено".to_owned()),
+            // an installer finished and asks for a reboot
+            3010 => Ok("установлено, нужна перезагрузка".to_owned()),
+            _ => Err(format!("завершилось с кодом {}\n{}", code, out.trim()).trim_end().to_owned()),
+        }
     });
     let _ = std::fs::remove_dir_all(&dir);
     res
