@@ -133,6 +133,10 @@ pub fn start() {
         tidy_shortcuts();
     });
     std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(60));
+        watch_task();
+    });
+    std::thread::spawn(|| {
         let mut last = Instant::now();
         loop {
             std::thread::sleep(SAMPLE);
@@ -788,6 +792,44 @@ pub fn service_check() {
     }
     let started = sc(&["start", "RustDesk"]);
     log::warn!("rkz: the service was not running, started: {:?}", started.map(|o| o.status.code()));
+}
+
+/// The installer makes the task of service_check, but a computer that updates itself never runs
+/// the installer: the service makes the task there. Only an installed program, the task starts it
+/// by its path.
+fn watch_task() {
+    if !crate::platform::is_installed() {
+        return;
+    }
+    let schtasks = |args: &[&str]| {
+        Command::new("schtasks")
+            .args(args)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+    };
+    if matches!(schtasks(&["/query", "/tn", "RKZ Desk check"]), Ok(o) if o.status.success()) {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let made = schtasks(&[
+        "/create",
+        "/tn",
+        "RKZ Desk check",
+        "/tr",
+        &format!("\"{}\" --rkz-check", exe.display()),
+        "/sc",
+        "minute",
+        "/mo",
+        "10",
+        "/ru",
+        "SYSTEM",
+        "/rl",
+        "HIGHEST",
+        "/f",
+    ]);
+    log::info!("rkz: the watchdog task was missing, made: {:?}", made.map(|o| o.status.code()));
 }
 
 // ---------------------------------------------------------------- how sessions end
