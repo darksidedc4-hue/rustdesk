@@ -678,6 +678,10 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
             shift: true,
             command: false)));
     v.add(TTextMenu(
+        child: const Text('Поднять панель задач и печать'),
+        onPressed: () =>
+            rkzQuickAction(id, 'fixdesk', 'Панель задач и печать')));
+    v.add(TTextMenu(
         child: const Text('Перезапустить проводник'),
         onPressed: () => rkzQuickAction(id, 'explorer', 'Проводник')));
     v.add(TTextMenu(

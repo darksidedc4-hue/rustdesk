@@ -823,7 +823,8 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
       final privacyModeState = PrivacyModeState.find(widget.id);
       if ((privacyModeState.isEmpty ||
               allowDisplaySwitchInPrivacyMode(pi, privacyModeState.value)) &&
-          pi.displaysCount.value > 1) {
+          pi.displaysCount.value > 1 &&
+          kRkzRemoved) {
         return _MonitorMenu(
             id: widget.id,
             ffi: widget.ffi,
@@ -1076,56 +1077,14 @@ class _MonitorMenu extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // rkz: one button instead of a button per monitor: every press shows the next monitor
-    final child = Obx(() => rkzNextMonitorButton());
+    final child = showMonitorsToolbar
+        ? buildMultiMonitorMenu(context)
+        : Obx(() => buildMonitorMenu(context));
     final quarterTurns = _monitorMenuQuarterTurns(edge);
     if (quarterTurns == 0) return child;
     return RotatedBox(
       quarterTurns: quarterTurns,
       child: child,
-    );
-  }
-
-  // rkz: the button is a monitor with the number of the one shown now (the owner: no scheme of the
-  // monitors, only this button)
-  Widget rkzNextMonitorButton() {
-    final pi = ffi.ffiModel.pi;
-    final count = pi.displays.length;
-    final cur = CurrentDisplayState.find(id).value;
-    final known = cur >= 0 && cur < count;
-    return _IconMenuButton(
-      tooltip: known
-          ? 'Следующий монитор (сейчас ${cur + 1} из $count)'
-          : 'Следующий монитор',
-      icon: Container(
-        alignment: AlignmentDirectional.center,
-        constraints: const BoxConstraints(minHeight: _ToolbarTheme.height),
-        child: Stack(
-          alignment: Alignment.center,
-          children: [
-            SvgPicture.asset(
-              "assets/screen.svg",
-              colorFilter: ColorFilter.mode(Colors.white, BlendMode.srcIn),
-            ),
-            Text(
-              known ? '${cur + 1}' : '1',
-              style: TextStyle(
-                color: _ToolbarTheme.blueColor,
-                fontSize: 12,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-          ],
-        ),
-      ),
-      color: _ToolbarTheme.blueColor,
-      hoverColor: _ToolbarTheme.hoverBlueColor,
-      onPressed: () {
-        if (count < 2) return;
-        // from "all monitors" or an unknown one the round starts with the first
-        final next = cur >= 0 && cur < count ? (cur + 1) % count : 0;
-        openMonitorInTheSameTab(next, ffi, pi, updateCursorPos: false);
-      },
     );
   }
 

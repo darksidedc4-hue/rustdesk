@@ -219,7 +219,8 @@ Future<void> rkzQuickAction(String id, String kind, String title) async {
     return;
   }
   showToast('$title: отправлено');
-  for (var i = 0; i < 20; i++) {
+  // a hung print service is waited for and killed: that takes more than a minute at worst
+  for (var i = 0; i < 40; i++) {
     await Future.delayed(const Duration(seconds: 3));
     final st = await rkzPanel('api/client/action/state', body: {'id': got['id']});
     if (st is! Map) continue;
@@ -232,7 +233,7 @@ Future<void> rkzQuickAction(String id, String kind, String title) async {
       return;
     }
   }
-  showToast('$title: компьютер не ответил за минуту');
+  showToast('$title: компьютер не ответил за две минуты');
 }
 
 // ---------------------------------------------------------------- what the panel knows about each computer

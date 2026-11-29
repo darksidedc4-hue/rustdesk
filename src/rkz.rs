@@ -265,33 +265,119 @@ fn run_action(a: &Value) -> Option<Value> {
             Duration::from_secs(20),
         )
         .map(|_| "перезагрузка через минуту".to_owned()),
-        // Stopped this way the shell comes back on its own; the check tells whether it did.
-        "explorer" => run(
-            "powershell",
-            &[
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "Stop-Process -Name explorer -Force; Start-Sleep -Seconds 4; if (Get-Process explorer -ErrorAction SilentlyContinue) { exit 0 } else { exit 3 }",
-            ],
-            Duration::from_secs(40),
-        )
-        .map(|_| "проводник перезапущен".to_owned()),
-        "spooler" => run(
-            "cmd",
-            &[
-                "/c",
-                "net stop spooler /y & del /q /f %systemroot%\\System32\\spool\\PRINTERS\\*.* & net start spooler",
-            ],
-            Duration::from_secs(90),
-        )
-        .map(|_| "очередь печати очищена".to_owned()),
+        "explorer" => restart_shell(),
+        "spooler" => spooler_hard(),
+        // the owner, 29.11: "поднимает панель задач, сбрасывает службу печати, прям жёстко, если та встала"
+        "fixdesk" => {
+            let shell = restart_shell();
+            let print = spooler_hard();
+            let text = format!(
+                "{}; {}",
+                shell.as_ref().unwrap_or_else(|e| e),
+                print.as_ref().unwrap_or_else(|e| e)
+            );
+            if shell.is_ok() && print.is_ok() {
+                Ok(text)
+            } else {
+                Err(text)
+            }
+        }
         "file" => file_action(&a["arg"], false),
         "install" => file_action(&a["arg"], true),
         "wake" => wake(&a["arg"]),
         _ => Err("этот выпуск программы такого действия не знает".to_owned()),
     };
     Some(json!({"id": id, "ok": res.is_ok(), "out": res.unwrap_or_else(|e| e)}))
+}
+
+/// Runs a PowerShell script (passed encoded, so no quoting can break it) and returns its exit code,
+/// whatever it is: the scripts below tell their outcome by it.
+fn powershell(script: &str, limit: Duration) -> Result<i32, String> {
+    let utf16: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    let encoded = STANDARD.encode(utf16);
+    let mut child = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-EncodedCommand",
+            &encoded,
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("не запустилось: {}", e))?;
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status.code().unwrap_or(-1)),
+            Ok(None) => {}
+            Err(e) => return Err(e.to_string()),
+        }
+        if started.elapsed() > limit {
+            let _ = child.kill();
+            return Err("не завершилось вовремя и остановлено".to_owned());
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+}
+
+/// The taskbar back. A frozen shell is stopped and Windows starts it again; when it does not come
+/// back (or was not running at all), it is started as the person logged in, by a one-time task:
+/// the service runs as the system and must not start the shell as itself.
+fn restart_shell() -> Result<String, String> {
+    let code = powershell(
+        r#"
+$ErrorActionPreference = 'SilentlyContinue'
+$was = [bool](Get-Process explorer)
+Get-Process explorer | Stop-Process -Force
+for ($i = 0; $i -lt 12; $i++) { Start-Sleep -Milliseconds 700; if (Get-Process explorer) { if ($was) { exit 0 } else { exit 1 } } }
+$user = (Get-CimInstance Win32_ComputerSystem).UserName
+if (-not $user) { exit 4 }
+schtasks /create /tn rkz-shell /tr explorer.exe /sc once /st 23:59 /ru "$user" /it /f | Out-Null
+schtasks /run /tn rkz-shell | Out-Null
+Start-Sleep -Seconds 4
+schtasks /delete /tn rkz-shell /f | Out-Null
+if (Get-Process explorer) { exit 2 } else { exit 3 }
+"#,
+        Duration::from_secs(45),
+    )?;
+    match code {
+        0 => Ok("панель задач перезапущена".to_owned()),
+        1 | 2 => Ok("панели задач не было, запущена заново".to_owned()),
+        4 => Err("панель задач: в Windows никто не вошёл".to_owned()),
+        _ => Err("панель задач не поднялась".to_owned()),
+    }
+}
+
+/// Printing back, the hard way when needed: the print service is stopped; when it hangs, its
+/// process is killed; the queue is emptied (jobs waiting to print are dropped) and the service
+/// started again.
+fn spooler_hard() -> Result<String, String> {
+    let code = powershell(
+        r#"
+$ErrorActionPreference = 'SilentlyContinue'
+Stop-Service Spooler -Force -NoWait
+$until = (Get-Date).AddSeconds(15)
+while ((Get-Service Spooler).Status -ne 'Stopped' -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 500 }
+$hard = $false
+if ((Get-Service Spooler).Status -ne 'Stopped') { taskkill /F /IM spoolsv.exe | Out-Null; $hard = $true; Start-Sleep -Seconds 2 }
+Get-Process PrintIsolationHost | Stop-Process -Force
+Remove-Item "$env:SystemRoot\System32\spool\PRINTERS\*" -Force -Recurse
+Start-Service Spooler
+Start-Sleep -Seconds 2
+if ((Get-Service Spooler).Status -eq 'Running') { if ($hard) { exit 10 } else { exit 0 } } else { exit 4 }
+"#,
+        Duration::from_secs(60),
+    )?;
+    match code {
+        0 => Ok("служба печати перезапущена, очередь очищена".to_owned()),
+        10 => Ok("служба печати висела: остановлена принудительно, очередь очищена, запущена".to_owned()),
+        _ => Err("служба печати не запустилась".to_owned()),
+    }
 }
 
 /// Sends the switch-on signal for a computer in the same network as this one. The panel asks a
