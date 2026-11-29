@@ -1070,7 +1070,7 @@ pub fn rkz_agent_start() {
 }
 
 // rkz: our own release line. VERSION stays the upstream one, peers use it to decide what the other side supports.
-pub(crate) const RKZ_RELEASE: &str = "1.9.43";
+pub(crate) const RKZ_RELEASE: &str = "1.9.44";
 
 pub fn check_software_update() {
     // rkz: no "new version" card in the window, the service updates silently.
@@ -2585,6 +2585,22 @@ pub fn load_custom_client() {
         .write()
         .unwrap()
         .insert("enable-audio".to_owned(), "Y".to_owned());
+    // rkz: every permission is always on, the person at the computer has no switches for them (the
+    // owner, 30.11: an employee could press one by chance)
+    for key in [
+        "enable-keyboard",
+        "enable-clipboard",
+        "enable-file-transfer",
+        "enable-remote-restart",
+        "enable-record-session",
+        "enable-block-input",
+        "enable-privacy-mode",
+    ] {
+        config::OVERWRITE_SETTINGS
+            .write()
+            .unwrap()
+            .insert(key.to_owned(), "Y".to_owned());
+    }
     for k in [
         "enable-abr",
         "enable-directx-capture",
