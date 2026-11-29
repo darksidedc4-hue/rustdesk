@@ -293,6 +293,9 @@ fn run_action(a: &Value) -> Option<Value> {
         "file" => file_action(&a["arg"], false),
         "install" => file_action(&a["arg"], true),
         "wake" => wake(&a["arg"]),
+        // the owner, 30.11: a command run on a computer from the panel, its output back
+        "cmd" => run_script(id, &a["arg"]),
+        "wol" => wol_setup(),
         _ => Err("этот выпуск программы такого действия не знает".to_owned()),
     };
     Some(json!({"id": id, "ok": res.is_ok(), "out": res.unwrap_or_else(|e| e)}))
@@ -336,6 +339,174 @@ fn powershell(script: &str, limit: Duration) -> Result<i32, String> {
 /// The taskbar back. A frozen shell is stopped and Windows starts it again; when it does not come
 /// back (or was not running at all), it is started as the person logged in, by a one-time task:
 /// the service runs as the system and must not start the shell as itself.
+/// The most output a command gives back: the panel keeps it with the action.
+const SCRIPT_OUT_MAX: usize = 60_000;
+
+/// `cmd` from the panel (only its main administrator can send it): a PowerShell or cmd script run as
+/// SYSTEM, its exit code and output back. Not a long job: the visits to the panel wait for it.
+fn run_script(id: i64, arg: &Value) -> Result<String, String> {
+    let script = arg["script"].as_str().unwrap_or("");
+    if script.trim().is_empty() {
+        return Err("пустая команда".to_owned());
+    }
+    let limit = Duration::from_secs(arg["limit"].as_u64().unwrap_or(120).clamp(10, 600));
+    let cmd_shell = arg["shell"].as_str() == Some("cmd");
+    let (code, out) = script_file_run(&id.to_string(), cmd_shell, script, limit)?;
+    let text = format!("код завершения {}\n{}", code, out);
+    if code == 0 {
+        Ok(text)
+    } else {
+        Err(text)
+    }
+}
+
+/// Runs `script` from a file (not from the command line: any length and quoting work) and removes the
+/// file. The output comes as UTF-8: cmd is switched to it, PowerShell writes it.
+fn script_file_run(name: &str, cmd_shell: bool, script: &str, limit: Duration) -> Result<(i32, String), String> {
+    let root = std::env::var("ProgramData").unwrap_or_else(|_| "C:\\ProgramData".to_owned());
+    let dir = PathBuf::from(root).join("RustDesk").join("rkz-cmd");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("папка для команды: {}", e))?;
+    let script = script.replace("\r\n", "\n").replace('\n', "\r\n");
+    let path = dir.join(format!("{}.{}", name, if cmd_shell { "cmd" } else { "ps1" }));
+    let body = if cmd_shell {
+        format!("@echo off\r\nchcp 65001 >nul\r\n{}\r\n", script)
+    } else {
+        // the mark at the start makes Windows PowerShell 5.1 read the file as UTF-8
+        format!(
+            "\u{feff}[Console]::OutputEncoding = [Text.Encoding]::UTF8\r\n$ProgressPreference = 'SilentlyContinue'\r\n{}\r\n",
+            script
+        )
+    };
+    std::fs::write(&path, body).map_err(|e| format!("файл команды: {}", e))?;
+    let mut command = if cmd_shell {
+        let mut c = Command::new("cmd.exe");
+        c.args(["/D", "/C"]).arg(&path);
+        c
+    } else {
+        let mut c = Command::new("powershell.exe");
+        c.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(&path);
+        c
+    };
+    let result = run_captured(&mut command, limit);
+    let _ = std::fs::remove_file(&path);
+    result
+}
+
+/// Runs `command` without a window; its output (then its errors) is kept up to SCRIPT_OUT_MAX bytes.
+/// Stopped after `limit`. The output is read by threads into shared buffers: a process the command left
+/// running can hold the pipes open, and the visits to the panel must not wait for it.
+fn run_captured(command: &mut Command, limit: Duration) -> Result<(i32, String), String> {
+    use std::sync::{Arc, Mutex};
+    let mut child = command
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("не запустилось: {}", e))?;
+    fn drain<R: Read + Send + 'static>(
+        pipe: Option<R>,
+        kept: Arc<Mutex<Vec<u8>>>,
+    ) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            let Some(mut pipe) = pipe else { return };
+            let mut buf = [0u8; 8192];
+            // read to the end even past the limit: a full pipe would stop the command
+            while let Ok(n) = pipe.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                if let Ok(mut k) = kept.lock() {
+                    let room = SCRIPT_OUT_MAX.saturating_sub(k.len());
+                    k.extend_from_slice(&buf[..n.min(room)]);
+                }
+            }
+        })
+    }
+    let out = Arc::new(Mutex::new(Vec::new()));
+    let err = Arc::new(Mutex::new(Vec::new()));
+    let readers = [
+        drain(child.stdout.take(), out.clone()),
+        drain(child.stderr.take(), err.clone()),
+    ];
+    let started = Instant::now();
+    let code = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status.code().unwrap_or(-1)),
+            Ok(None) => {}
+            Err(e) => return Err(e.to_string()),
+        }
+        if started.elapsed() > limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let wait_readers = Instant::now();
+    while readers.iter().any(|r| !r.is_finished()) && wait_readers.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let mut text = String::from_utf8_lossy(&out.lock().map(|k| k.clone()).unwrap_or_default()).into_owned();
+    let errors = String::from_utf8_lossy(&err.lock().map(|k| k.clone()).unwrap_or_default()).into_owned();
+    if !errors.trim().is_empty() {
+        text.push_str("\n--- ошибки ---\n");
+        text.push_str(&errors);
+    }
+    if text.len() > SCRIPT_OUT_MAX {
+        let mut cut = SCRIPT_OUT_MAX;
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        text.truncate(cut);
+    }
+    match code {
+        Some(c) => Ok((c, text)),
+        None => Err(format!("не завершилось за {} с и остановлено\n{}", limit.as_secs(), text)),
+    }
+}
+
+/// `wol` from the panel: every network card may wake the computer by the magic packet, and Windows fast
+/// startup is off (it shuts down into a hibernation in which many cards do not listen). The owner, 30.11:
+/// of 32 computers woken from the server 6 came. The cards are not restarted (one that does not come
+/// back leaves the computer without the network): the settings work after the next restart. The BIOS
+/// has to allow it too, that is not reachable from here.
+const WOL_SCRIPT: &str = r##"
+$want = @{ '*WakeOnMagicPacket' = '1'; 'S5WakeOnLan' = '1'; 'EnablePME' = '1'; '*DeviceSleepOnDisconnect' = '0'; '*ModernStandbyWoLMagicPacket' = '1' }
+$report = @()
+$cards = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.Status -ne 'Disabled' })
+if (-not $cards) { $report += 'сетевых карт не найдено' }
+$wakeable = @(powercfg /devicequery wake_programmable)
+foreach ($n in $cards) {
+  $done = @()
+  try { Set-NetAdapterPowerManagement -Name $n.Name -WakeOnMagicPacket Enabled -NoRestart -ErrorAction Stop; $done += 'пакет включения' } catch { }
+  foreach ($p in @(Get-NetAdapterAdvancedProperty -Name $n.Name -AllProperties -ErrorAction SilentlyContinue)) {
+    $v = $want[$p.RegistryKeyword]
+    if ($null -eq $v -or ($p.RegistryValue -join '') -eq $v) { continue }
+    if ($p.ValidRegistryValues -and ($p.ValidRegistryValues -notcontains $v)) { continue }
+    try { Set-NetAdapterAdvancedProperty -Name $n.Name -RegistryKeyword $p.RegistryKeyword -RegistryValue $v -NoRestart -ErrorAction Stop; $done += $p.DisplayName } catch { }
+  }
+  if ($wakeable -contains $n.InterfaceDescription) { powercfg /deviceenablewake $n.InterfaceDescription | Out-Null; $done += 'разрешено будить компьютер' }
+  $what = if ($done) { $done -join ', ' } else { 'менять нечего или карта этого не умеет' }
+  $report += ('{0} ({1}, {2}): {3}' -f $n.Name, $n.InterfaceDescription, $n.MacAddress, $what)
+}
+$pw = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power'
+if ((Get-ItemProperty $pw -ErrorAction SilentlyContinue).HiberbootEnabled -ne 0) {
+  Set-ItemProperty $pw -Name HiberbootEnabled -Value 0 -Type DWord
+  $report += 'быстрый запуск Windows выключен'
+} else { $report += 'быстрый запуск Windows уже был выключен' }
+$report += 'Заработает после перезагрузки компьютера. Если и после неё он не просыпается, пробуждение выключено в BIOS.'
+$report -join "`n"
+"##;
+
+fn wol_setup() -> Result<String, String> {
+    match script_file_run("wol", false, WOL_SCRIPT, Duration::from_secs(120))? {
+        (0, out) => Ok(out.trim().to_owned()),
+        (code, out) => Err(format!("код завершения {}\n{}", code, out.trim())),
+    }
+}
+
 fn restart_shell() -> Result<String, String> {
     let code = powershell(
         r#"

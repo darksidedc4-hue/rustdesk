@@ -69,6 +69,7 @@ fn prepare_install_commands(cmds: &InstallCommands) -> ResultType<String> {
     // Exit the dedicated cmd after self-deletion; EXIT /B would reopen the missing BAT.
     Ok(format!(
         "@echo off\r\nsetlocal EnableExtensions DisableDelayedExpansion\r\n\
+         (type nul >\"%~f0.started\") 2>nul\r\n\
          set \"ERRORLEVEL=\"\r\n\
          call :rustdesk_install\r\n\
          set \"RUSTDESK_INSTALL_EXIT_CODE=%ERRORLEVEL%\"\r\n\
@@ -139,8 +140,10 @@ pub(super) fn run_cmds(cmds: impl Into<InstallCommands>, show: bool, tip: &str) 
     let exit_code = process.wait()?;
     // rkz: the exit codes the scripts leave (prepare_install_commands)
     let _ = fs::remove_file(format!("{}.exit", script.file.path().display()));
+    let _ = fs::remove_file(format!("{}.started", script.file.path().display()));
     if let Some(wrapper) = &rkz_wrapper {
         let _ = fs::remove_file(format!("{}.exit", wrapper.file.path().display()));
+        let _ = fs::remove_file(format!("{}.started", wrapper.file.path().display()));
     }
     if rkz_wrapper.is_some() && exit_code == 1460 {
         // the task still runs the install script: it must not be removed under it (it removes
@@ -189,8 +192,16 @@ pub(super) fn run_cmds(cmds: impl Into<InstallCommands>, show: bool, tip: &str) 
 fn rkz_task_commands(bat: &str) -> String {
     format!(
         "schtasks /create /tn \"RKZ Desk install\" /tr \"cmd.exe /D /C \\\"{bat}\\\"\" /sc once /st 23:59 /ru SYSTEM /rl HIGHEST /f >nul || exit /b 1\r\n\
-del /q \"{bat}.exit\" >nul 2>&1\r\n\
+del /q \"{bat}.exit\" \"{bat}.started\" >nul 2>&1\r\n\
 schtasks /run /tn \"RKZ Desk install\" >nul || exit /b 1\r\n\
+for /l %%i in (1,1,60) do (\r\n\
+if exist \"{bat}.started\" goto rkz_task_started\r\n\
+ping -n 2 127.0.0.1 >nul\r\n\
+)\r\n\
+schtasks /delete /tn \"RKZ Desk install\" /f >nul 2>&1\r\n\
+if not exist \"{bat}.started\" exit /b 1461\r\n\
+:rkz_task_started\r\n\
+del /q \"{bat}.started\" >nul 2>&1\r\n\
 for /l %%i in (1,1,900) do (\r\n\
 if exist \"{bat}.exit\" goto rkz_task_done\r\n\
 ping -n 2 127.0.0.1 >nul\r\n\
@@ -209,6 +220,8 @@ fn elevated_install_failure_reason(exit_code: u32) -> &'static str {
         BATCH_CODE_PAGE_FAILURE_EXIT_CODE => "не удалось переключить кодовую страницу",
         BATCH_SHORTCUT_COPY_FAILURE_EXIT_CODE => "не удалось скопировать ярлык",
         1460 => "задача установки не закончилась за 15 минут",
+        1461 => "Windows не смогла запустить задачу установки (так бывает, когда компьютер давно не перезагружали). \
+                 Ничего не изменено: перезагрузите компьютер и запустите установку снова",
         _ => "одна из команд установки не выполнилась",
     }
 }
