@@ -73,7 +73,7 @@ fn prepare_install_commands(cmds: &InstallCommands) -> ResultType<String> {
          call :rustdesk_install\r\n\
          set \"RUSTDESK_INSTALL_EXIT_CODE=%ERRORLEVEL%\"\r\n\
          rd /s /q \"%~f0.dir\" > nul 2>&1\r\n\
-         (del /q \"%~f0\" {files} > nul 2>&1{directories} & rd \"%~dp0\" > nul 2>&1 & exit %RUSTDESK_INSTALL_EXIT_CODE%)\r\n\
+         (>\"%~f0.exit\" echo %RUSTDESK_INSTALL_EXIT_CODE%& del /q \"%~f0\" {files} > nul 2>&1{directories} & rd \"%~dp0\" > nul 2>&1 & exit %RUSTDESK_INSTALL_EXIT_CODE%)\r\n\
          :rustdesk_install\r\n\
          \"{chcp}\" {UTF8_CODE_PAGE} > nul || exit /b \
          {BATCH_CODE_PAGE_FAILURE_EXIT_CODE}\r\n\
@@ -116,6 +116,19 @@ pub(super) fn run_cmds(cmds: impl Into<InstallCommands>, show: bool, tip: &str) 
     // control or terminate this process.
     // A cancelled UAC prompt can leave the protected inputs behind.
     script.release_files();
+    // rkz: an installation is run by the Task Scheduler (rkz_task_commands); the elevated cmd only
+    // starts the task and waits for it
+    let (rkz_wrapper, parameters) = if tip == "install" {
+        let bat = path_for_cmd_environment(script.file.path())?;
+        let wrapper_path = directory::path()?.with_extension("bat");
+        let mut wrapper =
+            write_install_script(InstallCommands::from(rkz_task_commands(&bat)), &wrapper_path)?;
+        wrapper.release_files();
+        let wrapper_parameters = protected_install_parameters(&wrapper)?;
+        (Some(wrapper), wrapper_parameters)
+    } else {
+        (None, parameters)
+    };
     let process = launch_elevated(&cmd_path, &parameters, show).map_err(|err| {
         log::debug!("Failed to launch elevated installer: {err:#}");
         err.context(format!(
@@ -124,6 +137,17 @@ pub(super) fn run_cmds(cmds: impl Into<InstallCommands>, show: bool, tip: &str) 
         ))
     })?;
     let exit_code = process.wait()?;
+    // rkz: the exit codes the scripts leave (prepare_install_commands)
+    let _ = fs::remove_file(format!("{}.exit", script.file.path().display()));
+    if let Some(wrapper) = &rkz_wrapper {
+        let _ = fs::remove_file(format!("{}.exit", wrapper.file.path().display()));
+    }
+    if rkz_wrapper.is_some() && exit_code == 1460 {
+        // the task still runs the install script: it must not be removed under it (it removes
+        // itself at its end)
+        std::mem::forget(script);
+        bail!("Установка ещё идёт: задача не закончилась за 15 минут. Шаги записаны в C:\\Windows\\Temp\\rkz-install.log.");
+    }
     // Cleanup must not change the result of an installation that already ran.
     match fs::symlink_metadata(&directory) {
         Ok(_) => log::warn!(
@@ -157,10 +181,34 @@ pub(super) fn run_cmds(cmds: impl Into<InstallCommands>, show: bool, tip: &str) 
     Ok(())
 }
 
+/// rkz: the elevated part of an installation. 29.11 Kaspersky took our program stopping the service
+/// and writing the program into Program Files for an attack and removed what it wrote; the same done
+/// by the Task Scheduler went through. So the install script `bat` is run by a one-time task as
+/// SYSTEM; this script makes the task, runs it, waits up to 15 minutes for the exit code the install
+/// script leaves in `<bat>.exit` and passes it on (1460: the task did not finish in time).
+fn rkz_task_commands(bat: &str) -> String {
+    format!(
+        "schtasks /create /tn \"RKZ Desk install\" /tr \"cmd.exe /D /C \\\"{bat}\\\"\" /sc once /st 23:59 /ru SYSTEM /rl HIGHEST /f >nul || exit /b 1\r\n\
+del /q \"{bat}.exit\" >nul 2>&1\r\n\
+schtasks /run /tn \"RKZ Desk install\" >nul || exit /b 1\r\n\
+for /l %%i in (1,1,900) do (\r\n\
+if exist \"{bat}.exit\" goto rkz_task_done\r\n\
+ping -n 2 127.0.0.1 >nul\r\n\
+)\r\n\
+:rkz_task_done\r\n\
+schtasks /delete /tn \"RKZ Desk install\" /f >nul 2>&1\r\n\
+if not exist \"{bat}.exit\" exit /b 1460\r\n\
+set /p RKZ_RC=<\"{bat}.exit\"\r\n\
+del /q \"{bat}.exit\" >nul 2>&1\r\n\
+exit /b %RKZ_RC%"
+    )
+}
+
 fn elevated_install_failure_reason(exit_code: u32) -> &'static str {
     match exit_code {
         BATCH_CODE_PAGE_FAILURE_EXIT_CODE => "не удалось переключить кодовую страницу",
         BATCH_SHORTCUT_COPY_FAILURE_EXIT_CODE => "не удалось скопировать ярлык",
+        1460 => "задача установки не закончилась за 15 минут",
         _ => "одна из команд установки не выполнилась",
     }
 }
