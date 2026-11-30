@@ -51,7 +51,10 @@ Future<dynamic> _rkzRequest(String path,
 /// from a computer the panel gave the right to enter (all computers). The panel answers with a
 /// one-time pass, or, for a computer on an old build that knows no passes, with its password.
 /// [manual]: an old build whose password the panel does not know; it may be typed by hand.
-Future<({String pass, String why, bool manual})> rkzSecret(String id) async {
+/// [ask]: the computer is entered by its own password, set in the panel for computers that have
+/// the right to enter others; the person is asked for it and the request repeats with [enterPw].
+Future<({String pass, String why, bool manual, bool ask})> rkzSecret(String id,
+    {String enterPw = ''}) async {
   final peer = id.replaceAll(' ', '');
   var why = 'Войдите в учётную запись: подключаться можно только под учёткой '
       'администратора или с компьютера, которому в панели дано право входа.';
@@ -60,13 +63,20 @@ Future<({String pass, String why, bool manual})> rkzSecret(String id) async {
     final got = await rkzPanel('api/client/pass', body: {
       'peer': peer,
       'me': {'id': await bind.mainGetMyId(), 'uuid': await bind.mainGetUuid()},
+      if (enterPw.isNotEmpty) 'enter_pw': enterPw,
     });
     final pass = got is Map ? '${got['pass'] ?? ''}' : '';
-    if (pass.isNotEmpty) return (pass: pass, why: '', manual: false);
+    if (pass.isNotEmpty) {
+      return (pass: pass, why: '', manual: false, ask: false);
+    }
     if (got is Map && '${got['why'] ?? ''}'.isNotEmpty) why = '${got['why']}';
+    // entered by its own password: the same question would come back if asked as this computer
+    if (got is Map && got['enter_pw'] == true) {
+      return (pass: '', why: why, manual: false, ask: got['locked'] != true);
+    }
     // asked as this computer the answer would be the same
     if (got is Map && got['manual'] == true) {
-      return (pass: '', why: why, manual: true);
+      return (pass: '', why: why, manual: true, ask: false);
     }
   }
   // without an account, or when the account may not: as this computer
@@ -74,14 +84,23 @@ Future<({String pass, String why, bool manual})> rkzSecret(String id) async {
     'peer': peer,
     'id': await bind.mainGetMyId(),
     'uuid': await bind.mainGetUuid(),
+    if (enterPw.isNotEmpty) 'enter_pw': enterPw,
   });
   final pass = got is Map ? '${got['pass'] ?? ''}' : '';
-  if (pass.isNotEmpty) return (pass: pass, why: '', manual: false);
+  if (pass.isNotEmpty) return (pass: pass, why: '', manual: false, ask: false);
+  if (got is Map && got['enter_pw'] == true) {
+    return (
+      pass: '',
+      why: '${got['why'] ?? why}',
+      manual: false,
+      ask: got['locked'] != true
+    );
+  }
   if (got is Map && got['manual'] == true) {
-    return (pass: '', why: '${got['why'] ?? why}', manual: true);
+    return (pass: '', why: '${got['why'] ?? why}', manual: true, ask: false);
   }
   if (got == null) why = 'Панель не отвечает, пропуск взять негде.';
-  return (pass: '', why: why, manual: false);
+  return (pass: '', why: why, manual: false, ask: false);
 }
 
 /// A one-time pass for this computer, or null. Asked before a session starts, so that it starts
@@ -130,6 +149,11 @@ Future<void> rkzLoginByPanel(
       return;
     }
     why = got.why;
+    if (got.ask) {
+      _rkzAsked.remove(key);
+      _rkzEnterDialog(sessionId, peerId, dm, '');
+      return;
+    }
     if (got.manual) {
       _rkzAsked.remove(key);
       _rkzPasswordDialog(sessionId, dm, why);
@@ -148,6 +172,81 @@ Future<void> rkzLoginByPanel(
           }),
         ],
       ));
+}
+
+/// A computer that has the right to enter others is itself entered by a password set in the
+/// panel. The panel checks it and only then gives a pass; [text] is why the previous try failed.
+void _rkzEnterDialog(SessionID sessionId, String peerId,
+    OverlayDialogManager dm, String text) {
+  final controller = TextEditingController();
+  dm.dismissAll();
+  dm.show((setState, close, context) {
+    submit() async {
+      final password = controller.text;
+      if (password.isEmpty) return;
+      close();
+      dm.showLoading('Проверяю пароль…', onCancel: closeConnection);
+      final got = await rkzSecret(peerId, enterPw: password);
+      dm.dismissAll();
+      if (got.pass.isNotEmpty) {
+        // typing took time: a request from the computer right after this login means it refused the pass
+        _rkzAsked[sessionId.toString()] = DateTime.now();
+        bind.sessionLogin(
+            sessionId: sessionId,
+            osUsername: '',
+            osPassword: '',
+            password: got.pass,
+            remember: false);
+        return;
+      }
+      if (got.ask) {
+        _rkzEnterDialog(sessionId, peerId, dm, got.why);
+        return;
+      }
+      dm.show((setState, close, context) => CustomAlertDialog(
+            title: const Text('Нет доступа'),
+            content: Text(got.why),
+            actions: [
+              dialogButton('Закрыть', onPressed: () {
+                close();
+                closeConnection();
+              }),
+            ],
+          ));
+    }
+
+    cancel() {
+      close();
+      closeConnection();
+    }
+
+    return CustomAlertDialog(
+      title: const Text('Пароль для входа'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(text.isEmpty
+              ? 'К этому компьютеру подключаются по паролю. Его задаёт главный администратор в панели.'
+              : text),
+          const SizedBox(height: 14),
+          TextField(
+            controller: controller,
+            obscureText: true,
+            autofocus: true,
+            decoration: const InputDecoration(labelText: 'Пароль для входа'),
+            onSubmitted: (_) => submit(),
+          ),
+        ],
+      ),
+      actions: [
+        dialogButton('Закрыть', onPressed: cancel, isOutline: true),
+        dialogButton('Войти', onPressed: submit),
+      ],
+      onSubmit: submit,
+      onCancel: cancel,
+    );
+  });
 }
 
 /// The text of why the panel cannot open the computer, and a field for its password.
