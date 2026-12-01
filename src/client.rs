@@ -372,10 +372,21 @@ fn rkz_single(mode: &str) -> bool {
 fn rkz_allows(name: &str, enabled: bool) -> bool {
     let mode = rkz_transport();
     if rkz_single(&mode) {
-        mode == name
+        // With "udp" chosen the request carries a WebRTC offer as well. Two computers of one network
+        // behind one router are given each other's outer address for the UDP punch; the router does
+        // not turn such packets back, the punch waited its 3 seconds in vain and the connection was
+        // made over again the "auto" way. WebRTC trades the addresses inside the network too and
+        // goes over UDP as well, so in one network it connects at once. Whichever of the two
+        // connects first is kept.
+        mode == name || (mode == "udp" && name == "webrtc")
     } else {
         enabled
     }
+}
+
+// Whether a connection made over `typ` is what the chosen transport `mode` asked for.
+fn rkz_carried(mode: &str, typ: &str) -> bool {
+    typ.eq_ignore_ascii_case(mode) || (mode == "udp" && typ == "WebRTC")
 }
 
 fn request_allows_tcp_punch(webrtc_sdp_offer: &str) -> bool {
@@ -460,7 +471,7 @@ impl Client {
         if rkz_failed {
             rkz_res = Self::_start(peer, key, token, conn_type, interface.clone()).await;
         } else if rkz_single(&rkz_mode) {
-            rkz_failed = matches!(&rkz_res, Ok(x) if !x.0 .4.eq_ignore_ascii_case(&rkz_mode));
+            rkz_failed = matches!(&rkz_res, Ok(x) if !rkz_carried(&rkz_mode, x.0 .4));
         }
         interface.get_lch().write().unwrap().rkz_transport_failed = if rkz_failed {
             log::info!("rkz: transport {} did not carry the connection", rkz_mode);
