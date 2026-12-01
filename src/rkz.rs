@@ -335,6 +335,58 @@ fn schtasks(args: &[&str]) -> Option<i32> {
         .and_then(|o| o.status.code())
 }
 
+/// Makes the task `name` of the system from XML and returns the exit code of schtasks. A task made on the
+/// command line (`schtasks /create /tr ...`) always starts only on mains power and is stopped when the
+/// computer goes on battery, and schtasks has no switch for it. On a laptop on battery the guard never ran:
+/// an update was downloaded and never put in place, the laptop did not come back on the new release and the
+/// queue of the panel took the release back from everyone. `every`: minutes between the runs; None: the
+/// task starts in the past and so runs only when asked.
+fn task_make(name: &str, command: &str, arguments: &str, every: Option<u32>) -> Option<i32> {
+    let esc = |t: &str| {
+        t.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    };
+    let repeat = match every {
+        Some(m) => format!(
+            "<Repetition><Interval>PT{}M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>",
+            m
+        ),
+        None => String::new(),
+    };
+    let xml = format!(
+        concat!(
+            "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n",
+            "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">",
+            "<Triggers><TimeTrigger>{}<StartBoundary>2020-01-01T00:00:00</StartBoundary><Enabled>true</Enabled></TimeTrigger></Triggers>",
+            "<Principals><Principal id=\"Author\"><UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel></Principal></Principals>",
+            "<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>",
+            "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>",
+            "<AllowHardTerminate>true</AllowHardTerminate><StartWhenAvailable>false</StartWhenAvailable>",
+            "<RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable><AllowStartOnDemand>true</AllowStartOnDemand>",
+            "<Enabled>true</Enabled><Hidden>false</Hidden><RunOnlyIfIdle>false</RunOnlyIfIdle><WakeToRun>false</WakeToRun>",
+            "<ExecutionTimeLimit>PT72H</ExecutionTimeLimit><Priority>7</Priority></Settings>",
+            "<Actions Context=\"Author\"><Exec><Command>{}</Command><Arguments>{}</Arguments></Exec></Actions></Task>\r\n",
+        ),
+        repeat,
+        esc(command),
+        esc(arguments)
+    );
+    // schtasks reads the file of a task as UTF-16 with the byte order mark
+    let mut bytes = vec![0xFFu8, 0xFE];
+    for unit in xml.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    let file = std::env::temp_dir().join(format!("rkz-task-{}.xml", std::process::id()));
+    if std::fs::write(&file, bytes).is_err() {
+        return None;
+    }
+    let made = schtasks(&["/create", "/tn", name, "/xml", &file.to_string_lossy(), "/f"]);
+    let _ = std::fs::remove_file(&file);
+    made
+}
+
 fn crlf(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\n', "\r\n")
 }
@@ -377,10 +429,14 @@ fn task_run(name: &str, body: &str, limit: Duration) -> Result<(i32, String), St
         ),
     )?;
     let tr = format!("cmd.exe /d /c \"{}\"", runner.display());
-    let made = schtasks(&[
-        "/create", "/tn", RUN_TASK, "/tr", &tr, "/sc", "once", "/st", "00:00", "/ru", "SYSTEM", "/rl",
-        "HIGHEST", "/f",
-    ]);
+    // from XML the task also starts on battery; the old way stays for a Windows that refuses the file
+    let mut made = task_make(RUN_TASK, "cmd.exe", &format!("/d /c \"{}\"", runner.display()), None);
+    if made != Some(0) {
+        made = schtasks(&[
+            "/create", "/tn", RUN_TASK, "/tr", &tr, "/sc", "once", "/st", "00:00", "/ru", "SYSTEM", "/rl",
+            "HIGHEST", "/f",
+        ]);
+    }
     if made != Some(0) || schtasks(&["/run", "/tn", RUN_TASK]) != Some(0) {
         tidy();
         return Err("Windows не приняла задачу, ничего не сделано".to_owned());
@@ -1193,6 +1249,18 @@ pub fn guard(dir: &Path) {
             return;
         }
     }
+    // from XML the guard also runs on battery (see task_make): a laptop on battery never got its update
+    // put in place. The old way stays for a Windows that refuses the file.
+    let by_xml = task_make(
+        "RKZ Desk check",
+        "cmd.exe",
+        &format!("/c \"{}\"", script.display()),
+        Some(5),
+    );
+    if by_xml == Some(0) {
+        log::info!("rkz: the guard task: made from XML");
+        return;
+    }
     let made = Command::new("schtasks")
         .args([
             "/create",
@@ -1212,7 +1280,7 @@ pub fn guard(dir: &Path) {
         ])
         .creation_flags(CREATE_NO_WINDOW)
         .output();
-    log::info!("rkz: the guard task: {:?}", made.map(|o| o.status.code()));
+    log::info!("rkz: the guard task: XML {:?}, the old way {:?}", by_xml, made.map(|o| o.status.code()));
 }
 
 /// `--update` of the new program, unpacked by its package next to this file: it leaves the swap to the
