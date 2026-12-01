@@ -395,6 +395,13 @@ const kRemoteViewStyleOriginal = 'original';
 /// [kRemoteViewStyleAdaptive] Show remote image scaling by ratio factor.
 const kRemoteViewStyleAdaptive = 'adaptive';
 
+/// [kRemoteViewStyleAuto] rkz: the program picks the scale itself (rkz_view.dart).
+const kRemoteViewStyleAuto = 'rkz-auto';
+
+/// rkz: what a pinch left of the "auto" view for this computer: '' nothing (the program decides),
+/// 'fit' the whole screen, a number the scale in percent, counted like the custom one.
+const String kRkzAutoZoomKey = 'rkz_auto_zoom';
+
 /// [kRemoteViewStyleCustom] Show remote image at a user-defined scale percent.
 const kRemoteViewStyleCustom = 'custom';
 

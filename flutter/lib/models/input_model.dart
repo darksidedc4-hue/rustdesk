@@ -452,6 +452,8 @@ class InputModel {
   double _mobileDeltaRemainderY = 0.0;
 
   var _lastScale = 1.0;
+  // rkz: this touchpad gesture has turned out to be a pinch
+  var _rkzPinching = false;
 
   bool _pointerMovedAfterEnter = false;
   bool _pointerInsideImage = false;
@@ -460,6 +462,9 @@ class InputModel {
   final isPhysicalMouse = false.obs;
   int _lastButtons = 0;
   int _pressedMouseButtons = 0;
+  // rkz: for the view that follows the work: it yields to the mouse
+  DateTime rkzMouseDownAt = DateTime.fromMillisecondsSinceEpoch(0);
+  bool get rkzMouseHeld => _pressedMouseButtons != 0;
   Offset lastMousePos = Offset.zero;
   int _lastWheelTsUs = 0;
 
@@ -1634,6 +1639,7 @@ class InputModel {
 
   void onPointerPanZoomStart(PointerPanZoomStartEvent e) {
     _lastScale = 1.0;
+    _rkzPinching = false;
     _stopFling = true;
     if (isViewOnly) return;
     if (isViewCamera) return;
@@ -1647,8 +1653,28 @@ class InputModel {
     if (isViewOnly) return;
     if (isViewCamera) return;
     if (peerPlatform != kPeerPlatformAndroid) {
-      final scale = ((e.scale - _lastScale) * 1000).toInt();
-      _lastScale = e.scale;
+      // rkz: on a computer a pinch zooms the picture of the other screen (CanvasModel.rkzPinch)
+      // and is no longer sent there as Ctrl+wheel. Two fingers that scroll never keep exactly the
+      // same distance, so a gesture becomes a pinch only past a dead zone, and then stays one to
+      // its end: the scrolling inside it is not sent either.
+      if (isDesktop) {
+        if (!_rkzPinching && (e.scale - 1.0).abs() > 0.06) {
+          _rkzPinching = true;
+          _lastScale = e.scale;
+        }
+        if (_rkzPinching) {
+          if (_lastScale > 0 && e.scale > 0 && e.scale != _lastScale) {
+            parent.target?.canvasModel.rkzPinch(
+                e.scale / _lastScale,
+                Offset(e.position.dx - CanvasModel.leftToEdge,
+                    e.position.dy - CanvasModel.topToEdge));
+            _lastScale = e.scale;
+          }
+          return;
+        }
+      }
+      final scale = isDesktop ? 0 : ((e.scale - _lastScale) * 1000).toInt();
+      if (!isDesktop) _lastScale = e.scale;
 
       if (scale != 0) {
         bind.sessionSendPointer(
@@ -1768,6 +1794,13 @@ class InputModel {
   }
 
   void onPointerPanZoomEnd(PointerPanZoomEndEvent e) {
+    if (_rkzPinching) {
+      _rkzPinching = false;
+      _trackpadLastDelta = Offset.zero;
+      _stopFling = false;
+      parent.target?.canvasModel.rkzPinchEnd();
+      return;
+    }
     if (isViewCamera) return;
     if (peerPlatform == kPeerPlatformAndroid) {
       handlePointerEvent('touch', kMouseEventTypePanEnd, e.position);
@@ -2207,6 +2240,7 @@ class InputModel {
           type == kMouseEventTypeDown &&
           evt['buttons'] != '') {
         _pressedMouseButtons |= buttons;
+        rkzMouseDownAt = DateTime.now();
       }
     } else {
       // Log warning if buttons exists but is not an int (unexpected caller).

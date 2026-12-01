@@ -979,6 +979,22 @@ impl InvokeUiSession for FlutterHandler {
         self.session_handlers.read().unwrap().len() > 1
     }
 
+    fn rkz_focus(&self, f: RkzFocus) {
+        self.push_event(
+            "rkz_focus",
+            &[
+                ("x", &f.x.to_string()),
+                ("y", &f.y.to_string()),
+                ("w", &f.w.to_string()),
+                ("h", &f.h.to_string()),
+                ("cx", &f.cx.to_string()),
+                ("cy", &f.cy.to_string()),
+                ("ch", &f.ch.to_string()),
+            ],
+            &[],
+        );
+    }
+
     fn set_current_display(&self, disp_idx: i32) {
         if self.is_multi_ui_session() {
             return;

@@ -68,6 +68,7 @@ pub mod input_service {
     pub const NAME_CURSOR: &'static str = "";
     pub const NAME_POS: &'static str = "";
     pub const NAME_WINDOW_FOCUS: &'static str = "";
+    pub const NAME_RKZ_FOCUS: &'static str = "";
 }
 
 mod connection;
@@ -160,6 +161,8 @@ pub fn new() -> ServerPtr {
             #[cfg(not(target_os = "linux"))]
             server.add_service(Box::new(input_service::new_window_focus()));
         }
+        #[cfg(windows)]
+        server.add_service(Box::new(input_service::new_rkz_focus()));
     }
     #[cfg(all(target_os = "windows", feature = "flutter"))]
     {

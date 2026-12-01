@@ -3558,6 +3558,8 @@ impl LoginConfigHandler {
         if self.get_toggle_option("follow-remote-window") {
             msg.follow_remote_window = BoolOption::Yes.into();
         }
+        // rkz: always asked for; whether the view follows is decided on the screen (the "auto" view)
+        msg.rkz_focus = BoolOption::Yes.into();
         if !view_only && self.get_toggle_option("lock-after-session-end") {
             msg.lock_after_session_end = BoolOption::Yes.into();
         }

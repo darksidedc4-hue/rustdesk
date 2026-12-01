@@ -442,6 +442,8 @@ pub struct Connection {
     retina: Retina,
     follow_remote_cursor: bool,
     follow_remote_window: bool,
+    // rkz: the controlling side asked to be told where the work goes on (input_service, RkzFocus)
+    rkz_focus: bool,
     multi_ui_session: bool,
     tx_from_authed: mpsc::UnboundedSender<ipc::Data>,
     printer_data: Vec<(Instant, String, Vec<u8>)>,
@@ -607,6 +609,7 @@ impl Connection {
             show_remote_cursor: false,
             follow_remote_cursor: false,
             follow_remote_window: false,
+            rkz_focus: false,
             multi_ui_session: false,
             ip: "".to_owned(),
             disable_audio: false,
@@ -2279,6 +2282,9 @@ impl Connection {
                 }
                 if !self.follow_remote_window {
                     noperms.push(NAME_WINDOW_FOCUS);
+                }
+                if !self.rkz_focus {
+                    noperms.push(super::input_service::NAME_RKZ_FOCUS);
                 }
                 if !self.can_sub_clipboard_service() {
                     noperms.push(super::clipboard_service::NAME);
@@ -5003,6 +5009,18 @@ impl Connection {
                         NAME_WINDOW_FOCUS,
                         self.inner.clone(),
                         self.follow_remote_window,
+                    );
+                }
+            }
+        }
+        if let Ok(q) = o.rkz_focus.enum_value() {
+            if q != BoolOption::NotSet {
+                self.rkz_focus = q == BoolOption::Yes;
+                if let Some(s) = self.server.upgrade() {
+                    s.write().unwrap().subscribe(
+                        super::input_service::NAME_RKZ_FOCUS,
+                        self.inner.clone(),
+                        self.rkz_focus,
                     );
                 }
             }

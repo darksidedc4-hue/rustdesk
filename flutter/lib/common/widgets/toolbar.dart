@@ -866,12 +866,21 @@ Future<List<TRadioMenu<String>>> toolbarViewStyle(
       await bind.sessionGetViewStyle(sessionId: ffi.sessionId) ?? '';
   void onChanged(String? value) async {
     if (value == null) return;
+    if (value == kRemoteViewStyleAuto) {
+      await ffi.canvasModel.rkzAutoAnew();
+    }
     bind
         .sessionSetViewStyle(sessionId: ffi.sessionId, value: value)
         .then((_) => ffi.canvasModel.updateViewStyle());
   }
 
   return _registerRadioMenuShortcuts(ffi, [
+    // rkz: the program picks the scale itself, the default
+    TRadioMenu<String>(
+        child: Text('Авто'),
+        value: kRemoteViewStyleAuto,
+        groupValue: groupValue,
+        onChanged: onChanged),
     TRadioMenu<String>(
         child: Text(translate('Scale original')),
         value: kRemoteViewStyleOriginal,

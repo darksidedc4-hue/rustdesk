@@ -804,7 +804,6 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
   Widget _buildToolbar(
       BuildContext context, _ToolbarEdge edge, bool isHorizontal) {
     final List<Widget> toolbarItems = [];
-    toolbarItems.add(_PinMenu(state: widget.state));
     toolbarItems.add(Obx(() {
       final privacyModeState = PrivacyModeState.find(widget.id);
       if ((privacyModeState.isEmpty ||
@@ -934,27 +933,6 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
   }
 }
 
-class _PinMenu extends StatelessWidget {
-  final ToolbarState state;
-  const _PinMenu({Key? key, required this.state}) : super(key: key);
-
-  @override
-  Widget build(BuildContext context) {
-    return Obx(
-      () => _IconMenuButton(
-        assetName: state.pin ? "assets/pinned.svg" : "assets/unpinned.svg",
-        tooltip: state.pin ? 'Unpin Toolbar' : 'Pin Toolbar',
-        onPressed: state.switchPin,
-        color:
-            state.pin ? _ToolbarTheme.blueColor : _ToolbarTheme.inactiveColor,
-        hoverColor: state.pin
-            ? _ToolbarTheme.hoverBlueColor
-            : _ToolbarTheme.hoverInactiveColor,
-      ),
-    );
-  }
-}
-
 class _MobileActionMenu extends StatelessWidget {
   final FFI ffi;
   const _MobileActionMenu({Key? key, required this.ffi}) : super(key: key);
@@ -1024,6 +1002,8 @@ class _MainMonitorSwitchButton extends StatelessWidget {
       final label = cycle.label;
 
       return _IconMenuButton(
+        // the picture is drawn below with the number on it; the name gives the button its word
+        assetName: 'assets/display_switcher.svg',
         tooltip: cycle.tooltip,
         color: _ToolbarTheme.blueColor,
         hoverColor: _ToolbarTheme.hoverBlueColor,
@@ -3033,8 +3013,7 @@ class _CloseMenu extends StatelessWidget {
 // rkz: a word under each button of the session toolbar (the owner, 30.11: icons alone do not tell
 // what they do)
 const _kRkzToolbarLabels = {
-  'assets/pinned.svg': 'Открепить',
-  'assets/unpinned.svg': 'Закрепить',
+  'assets/display_switcher.svg': 'Монитор',
   'assets/actions.svg': 'Действия',
   'assets/display.svg': 'Экран',
   'assets/voice_call.svg': 'Звонок',

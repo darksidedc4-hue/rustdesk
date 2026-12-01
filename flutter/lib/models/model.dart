@@ -44,6 +44,8 @@ import '../common/widgets/dialog.dart';
 import 'input_model.dart';
 import 'platform_model.dart';
 import 'package:flutter_hbb/utils/scale.dart';
+import 'package:flutter_hbb/rkz_view.dart';
+import 'package:window_size/window_size.dart' as window_size;
 
 import 'package:flutter_hbb/generated_bridge.dart'
     if (dart.library.html) 'package:flutter_hbb/web/bridge.dart';
@@ -453,6 +455,8 @@ class FfiModel with ChangeNotifier {
         _handleSyncPeerOption(evt, peerId);
       } else if (name == 'follow_current_display') {
         handleFollowCurrentDisplay(evt, sessionId, peerId);
+      } else if (name == 'rkz_focus') {
+        parent.target?.canvasModel.rkzFocus(evt);
       } else if (name == 'use_texture_render') {
         _handleUseTextureRender(evt, sessionId, peerId);
       } else if (name == "selected_files") {
@@ -2184,7 +2188,8 @@ class ViewStyle {
 
   double get scale {
     double s = 1.0;
-    if (style == kRemoteViewStyleAdaptive) {
+    // rkz: "auto" starts from the whole screen too, CanvasModel.updateViewStyle() takes it further
+    if (style == kRemoteViewStyleAdaptive || style == kRemoteViewStyleAuto) {
       if (width != 0 &&
           height != 0 &&
           displayWidth != 0 &&
@@ -2427,7 +2432,8 @@ class CanvasModel with ChangeNotifier {
         style != kRemoteViewStyleCustom) {
       return;
     }
-    if (_lastViewStyle.style != viewStyle.style) {
+    final rkzStyleChanged = _lastViewStyle.style != viewStyle.style;
+    if (rkzStyleChanged) {
       _resetScroll();
     }
     _lastViewStyle = viewStyle;
@@ -2442,6 +2448,14 @@ class CanvasModel with ChangeNotifier {
         debugPrintStack(stackTrace: stack);
         _scale = 1.0;
       }
+    }
+
+    if (style == kRemoteViewStyleAuto && isDesktop) {
+      _scale = await _rkzAutoScale(displayWidth, displayHeight, _scale);
+    }
+    // rkz: "auto" scrolls its own way (updateScrollStyle), so entering and leaving it looks again
+    if (rkzStyleChanged && isDesktop) {
+      await updateScrollStyle();
     }
 
     _devicePixelRatio = ui.window.devicePixelRatio;
@@ -2474,10 +2488,246 @@ class CanvasModel with ChangeNotifier {
     }
   }
 
+  // rkz: the scale of the "auto" view, see rkz_view.dart. [fit] is what shows the whole screen.
+  Future<double> _rkzAutoScale(int displayWidth, int displayHeight, double fit) async {
+    try {
+      // what a pinch left for this computer goes first
+      final own = await bind.sessionGetFlutterOption(
+              sessionId: sessionId, k: kRkzAutoZoomKey) ??
+          '';
+      if (own == 'fit') return fit;
+      final percent = int.tryParse(own);
+      if (percent != null && percent > 0) {
+        final dpr = ui.window.devicePixelRatio;
+        return max(fit, percent / 100.0 / (dpr > 0 ? dpr : 1.0));
+      }
+      final pi = parent.target?.ffiModel._pi;
+      var density = 1.0;
+      if (pi != null && pi.displays.isNotEmpty) {
+        density = pi.currentDisplay == kAllDisplayValue
+            ? pi.displays.map((d) => d.scale).reduce(min)
+            : pi.scaleOfDisplay(pi.currentDisplay);
+      }
+      // the screen this window is on, in the same points as the window
+      var screenW = 0.0, screenH = 0.0;
+      try {
+        // never wait for it: every remote screen opens through here
+        final screen = (await window_size
+                .getWindowInfo()
+                .timeout(const Duration(milliseconds: 400)))
+            .screen;
+        final dpr = ui.window.devicePixelRatio;
+        if (screen != null && dpr > 0) {
+          screenW = screen.visibleFrame.width / dpr;
+          screenH = screen.visibleFrame.height / dpr;
+        }
+      } catch (_) {}
+      return rkzAutoScale(
+        winW: size.width,
+        winH: size.height,
+        dispW: displayWidth,
+        dispH: displayHeight,
+        remoteDensity: density,
+        screenW: screenW,
+        screenH: screenH,
+      );
+    } catch (e) {
+      debugPrint('rkz auto view: $e');
+      return fit;
+    }
+  }
+
+  bool _rkzPinched = false;
+
+  // rkz: the enlarged "auto" view follows the work at the other computer, told by it (RkzFocus):
+  // a window that has become active is brought into sight when it fits the view, and so is the
+  // text caret when it moves by typing. The mouse comes first: nothing moves while a button is
+  // held, and a caret put by a click is where one has just clicked, so it is left alone. A place
+  // already in sight moves nothing.
+  Rect? _rkzWin;
+  Rect? _rkzCaret;
+
+  void rkzFocus(Map<String, dynamic> evt) {
+    double n(String k) => double.tryParse('${evt[k]}') ?? 0;
+    if (n('w') <= 0 || n('h') <= 0) return;
+    final win = Rect.fromLTWH(n('x'), n('y'), n('w'), n('h'));
+    final caret =
+        n('ch') > 0 ? Rect.fromLTWH(n('cx'), n('cy'), 2, n('ch')) : null;
+    final winChanged = win != _rkzWin;
+    final caretMoved = caret != null && caret != _rkzCaret;
+    _rkzWin = win;
+    _rkzCaret = caret;
+    if (!isDesktop ||
+        _lastViewStyle.style != kRemoteViewStyleAuto ||
+        _scrollStyle == ScrollStyle.scrollauto ||
+        !_imageOverflow.value) {
+      return;
+    }
+    final input = parent.target?.inputModel;
+    if (input == null || input.rkzMouseHeld) return;
+    if (winChanged && _rkzShow(win, 12, 12, onlyIfFits: true)) return;
+    final clicked =
+        DateTime.now().difference(input.rkzMouseDownAt).inMilliseconds < 700;
+    if (caretMoved && (winChanged || !clicked)) {
+      _rkzShow(caret, 140, 90);
+    }
+  }
+
+  // Brings the place [r] of the other screen into sight, with room around it, moving the view as
+  // little as that takes. False when there is nothing to show or, with [onlyIfFits], when the place
+  // is larger than the view.
+  bool _rkzShow(Rect r, double roomX, double roomY, {bool onlyIfFits = false}) {
+    final display = parent.target?.ffiModel.rect;
+    if (display == null || _scale <= 0) return false;
+    final part = r.intersect(display);
+    if (part.width <= 0 || part.height <= 0) return false;
+    final left = (part.left - display.left) * _scale;
+    final top = (part.top - display.top) * _scale;
+    final w = part.width * _scale;
+    final h = part.height * _scale;
+    if (onlyIfFits && (w > size.width || h > size.height)) return false;
+    void go(ScrollController c, double from, double len, double room) {
+      if (!c.hasClients) return;
+      final pos = c.position;
+      final view = pos.viewportDimension;
+      final m = min(room, max(0.0, (view - len) / 2));
+      var to = pos.pixels;
+      if (from - m < to) {
+        to = from - m;
+      } else if (from + len + m > to + view) {
+        to = from + len + m - view;
+      }
+      to = to.clamp(0.0, pos.maxScrollExtent).toDouble();
+      if ((to - pos.pixels).abs() > 1) {
+        c.animateTo(to,
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeOutCubic);
+      }
+    }
+
+    go(_horizontal, left, w, roomX);
+    go(_vertical, top, h, roomY);
+    return true;
+  }
+
+  // rkz: "auto" chosen in the menu anew: the zoom a pinch left is forgotten, the program decides again
+  Future<void> rkzAutoAnew() async {
+    await bind.sessionSetFlutterOption(
+        sessionId: sessionId, k: kRkzAutoZoomKey, v: '');
+    _lastViewStyle = ViewStyle.defaultViewStyle();
+  }
+
+  // rkz: a pinch on the touchpad zooms the picture itself, like a map, down to the whole screen in
+  // the window and no further. [focal] is the pointer in the coordinates of the canvas. With the
+  // picture following the pointer (scrollauto) its place is the one moveDesktopMouse() gives for
+  // this pointer, so the point under the pointer stays where it is and nothing jumps on the next
+  // move of the mouse.
+  void rkzPinch(double ratio, Offset focal) {
+    final dw = getDisplayWidth();
+    final dh = getDisplayHeight();
+    if (ratio <= 0 ||
+        _scale <= 0 ||
+        dw <= 0 ||
+        dh <= 0 ||
+        size.width <= 0 ||
+        size.height <= 0) {
+      return;
+    }
+    final fit = min(size.width / dw, size.height / dh);
+    final dpr = _devicePixelRatio > 0 ? _devicePixelRatio : 1.0;
+    final top = max(fit, kScaleCustomMaxPercent / 100.0 / dpr);
+    final s = (_scale * ratio).clamp(fit, top).toDouble();
+    if (s == _scale) return;
+    final follows = _scrollStyle == ScrollStyle.scrollauto;
+    // where the left (top) side of the picture is now, in the window: with the scrolling views
+    // the scroll position says it, not _x
+    double side(double pos, double view, double image, ScrollController c) {
+      if (follows) return pos;
+      if (image <= view) return (view - image) / 2;
+      return c.hasClients ? -c.position.pixels : 0.0;
+    }
+
+    double place(double f, double pos, double view, double image) {
+      if (image <= view) return (view - image) / 2;
+      if (follows) return f.clamp(0.0, view) * (1 - image / view);
+      return min(0.0, max(view - image, f - (f - pos) / _scale * s));
+    }
+
+    _x = place(focal.dx, side(_x, size.width, dw * _scale, _horizontal),
+        size.width, dw * s);
+    _y = place(focal.dy, side(_y, size.height, dh * _scale, _vertical),
+        size.height, dh * s);
+    _scale = s;
+    final overflow = _x < 0 || _y < 0;
+    if (_imageOverflow.value != overflow) {
+      _imageOverflow.value = overflow;
+    }
+    _rkzPinched = true;
+    notifyListeners();
+    if (!follows) {
+      // the scrolling views take the place from the scroll position, known once the new size is laid out
+      final left = _x, top = _y;
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        void put(ScrollController c, double v) {
+          if (!c.hasClients) return;
+          c.jumpTo((-v).clamp(0.0, c.position.maxScrollExtent).toDouble());
+        }
+
+        put(_horizontal, left);
+        put(_vertical, top);
+        updateScrollPercent();
+      });
+    }
+  }
+
+  // rkz: the pinch is over. What it left is remembered for this computer: in the "auto" view as a
+  // correction to it, in the others the way the menu would do it, the whole screen as "adaptive",
+  // anything larger as a scale of one's own.
+  Future<void> rkzPinchEnd() async {
+    if (!_rkzPinched) return;
+    _rkzPinched = false;
+    final dw = getDisplayWidth();
+    final dh = getDisplayHeight();
+    if (dw <= 0 || dh <= 0 || size.width <= 0 || size.height <= 0) return;
+    final fit = min(size.width / dw, size.height / dh);
+    try {
+      if (_lastViewStyle.style == kRemoteViewStyleAuto) {
+        // "auto" stays "auto", the pinch is a correction to it
+        final dpr = _devicePixelRatio > 0 ? _devicePixelRatio : 1.0;
+        await bind.sessionSetFlutterOption(
+            sessionId: sessionId,
+            k: kRkzAutoZoomKey,
+            v: _scale <= fit * 1.02
+                ? 'fit'
+                : clampCustomScalePercent((_scale * dpr * 100).round())
+                    .toString());
+        return;
+      }
+      if (_scale <= fit * 1.02) {
+        await bind.sessionSetViewStyle(
+            sessionId: sessionId, value: kRemoteViewStyleAdaptive);
+      } else {
+        final dpr = _devicePixelRatio > 0 ? _devicePixelRatio : 1.0;
+        final percent = clampCustomScalePercent((_scale * dpr * 100).round());
+        await bind.sessionSetFlutterOption(
+            sessionId: sessionId,
+            k: kCustomScalePercentKey,
+            v: percent.toString());
+        await bind.sessionSetViewStyle(
+            sessionId: sessionId, value: kRemoteViewStyleCustom);
+      }
+      await updateViewStyle();
+    } catch (e) {
+      debugPrint('rkz pinch: $e');
+    }
+  }
+
   tryUpdateScrollStyle(Duration duration, String? style) async {
     if (_scrollStyle == ScrollStyle.scrollauto) return;
     style ??= await bind.sessionGetViewStyle(sessionId: sessionId);
-    if (style != kRemoteViewStyleOriginal && style != kRemoteViewStyleCustom) {
+    if (style != kRemoteViewStyleOriginal &&
+        style != kRemoteViewStyleCustom &&
+        style != kRemoteViewStyleAuto) {
       return;
     }
 
@@ -2495,6 +2745,15 @@ class CanvasModel with ChangeNotifier {
 
     _scrollStyle =
         style != null ? ScrollStyle.fromString(style) : ScrollStyle.scrollauto;
+    // rkz: in the "auto" view an enlarged picture stays where it is and moves only when the pointer
+    // is brought to an edge of the window. Following every move of the mouse (scrollauto, what
+    // the other views do by default) was tried first and turned out tiring: the edges are out of
+    // sight until one goes for them.
+    if (isDesktop &&
+        await bind.sessionGetViewStyle(sessionId: sessionId) ==
+            kRemoteViewStyleAuto) {
+      _scrollStyle = ScrollStyle.scrolledge;
+    }
 
     if (_scrollStyle != ScrollStyle.scrollauto) {
       // Scrollbar and Scroll Edge share controllers and retain their positions.

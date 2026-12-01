@@ -133,6 +133,47 @@ const MSI_EXIT_SUCCESS_REBOOT_INITIATED: u32 = 1641;
 const MSI_EXIT_SUCCESS_REBOOT_REQUIRED: u32 = 3010;
 const HKLM_PREFIX: &str = "HKEY_LOCAL_MACHINE\\";
 
+/// rkz: the active window (x, y, width, height) and the text caret (x, top, height; height 0 when
+/// the system does not know it), in screen coordinates. The caret is the system one: classic
+/// programs have it, browsers and what is built on them mostly draw their own and report none.
+pub fn rkz_focus() -> Option<[i32; 7]> {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_null() || IsIconic(hwnd) != 0 {
+            return None;
+        }
+        let mut rect: RECT = mem::zeroed();
+        if GetWindowRect(hwnd, &mut rect as *mut RECT) == 0 {
+            return None;
+        }
+        let mut res = [
+            rect.left,
+            rect.top,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+            0,
+            0,
+            0,
+        ];
+        let tid = GetWindowThreadProcessId(hwnd, std::ptr::null_mut());
+        let mut gui: GUITHREADINFO = mem::zeroed();
+        gui.cbSize = mem::size_of::<GUITHREADINFO>() as _;
+        if tid != 0 && GetGUIThreadInfo(tid, &mut gui) != 0 && !gui.hwndCaret.is_null() {
+            let mut p = POINT {
+                x: gui.rcCaret.left,
+                y: gui.rcCaret.top,
+            };
+            let height = gui.rcCaret.bottom - gui.rcCaret.top;
+            if height > 0 && ClientToScreen(gui.hwndCaret, &mut p) != 0 {
+                res[4] = p.x;
+                res[5] = p.y;
+                res[6] = height;
+            }
+        }
+        Some(res)
+    }
+}
+
 pub fn get_focused_display(displays: Vec<DisplayInfo>) -> Option<usize> {
     unsafe {
         let hwnd = GetForegroundWindow();

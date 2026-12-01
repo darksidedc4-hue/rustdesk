@@ -300,6 +300,59 @@ fn should_disable_numlock(evt: &KeyEvent) -> bool {
 pub const NAME_CURSOR: &'static str = "mouse_cursor";
 pub const NAME_POS: &'static str = "mouse_pos";
 pub const NAME_WINDOW_FOCUS: &'static str = "window_focus";
+// rkz: tells the controlling side where the work goes on here (message RkzFocus), for its view to
+// follow. Only a connection that asked for it (OptionMessage.rkz_focus) is subscribed.
+pub const NAME_RKZ_FOCUS: &'static str = "rkz_focus";
+
+#[derive(Default)]
+struct StateRkzFocus {
+    last: Option<[i32; 7]>,
+    sent: Option<std::time::Instant>,
+}
+
+impl super::service::Reset for StateRkzFocus {
+    fn reset(&mut self) {
+        self.last = None;
+        self.sent = None;
+    }
+}
+
+pub fn new_rkz_focus() -> GenericService {
+    let svc = EmptyExtraFieldService::new(NAME_RKZ_FOCUS.to_owned(), false);
+    GenericService::repeat::<StateRkzFocus, _, _>(&svc.clone(), 125, run_rkz_focus);
+    svc.sp
+}
+
+fn run_rkz_focus(sp: EmptyExtraFieldService, state: &mut StateRkzFocus) -> ResultType<()> {
+    #[cfg(windows)]
+    if let Some(now) = crate::platform::windows::rkz_focus() {
+        // sent on a change; and again every 2 seconds, for a connection that has joined since
+        let again = state
+            .sent
+            .map(|t| t.elapsed() > std::time::Duration::from_secs(2))
+            .unwrap_or(true);
+        if state.last != Some(now) || again {
+            let mut f = base::message_proto::RkzFocus::new();
+            f.x = now[0];
+            f.y = now[1];
+            f.w = now[2];
+            f.h = now[3];
+            f.cx = now[4];
+            f.cy = now[5];
+            f.ch = now[6];
+            let mut misc = Misc::new();
+            misc.set_rkz_focus(f);
+            let mut msg_out = Message::new();
+            msg_out.set_misc(misc);
+            sp.send(msg_out);
+            state.last = Some(now);
+            state.sent = Some(std::time::Instant::now());
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (&sp, &state.last, &state.sent);
+    Ok(())
+}
 #[derive(Clone)]
 pub struct MouseCursorService {
     pub sp: ServiceTmpl<MouseCursorSub>,

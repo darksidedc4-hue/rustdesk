@@ -429,7 +429,7 @@ pub fn set_local_kb_layout_type(kb_layout_type: String) {
 
 pub fn session_get_view_style(session_id: SessionID) -> Option<String> {
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
-        Some(session.get_view_style())
+        Some(rkz_view_shown(session.get_view_style()))
     } else {
         None
     }
@@ -437,7 +437,31 @@ pub fn session_get_view_style(session_id: SessionID) -> Option<String> {
 
 pub fn session_set_view_style(session_id: SessionID, value: String) {
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
-        session.save_view_style(value);
+        session.save_view_style(rkz_view_stored(value));
+    }
+}
+
+// rkz: the "auto" view (flutter/lib/rkz_view.dart) is the default for everybody, also for the
+// computers opened before it existed. Their saved view is "adaptive", and the default of a new one
+// can only be "adaptive" or "original" (hbb_common checks the value). So the saved "adaptive" is
+// what the screens are told is "rkz-auto", and the whole screen chosen on purpose in the menu is
+// saved under a name of its own.
+const RKZ_VIEW_AUTO: &str = "rkz-auto";
+const RKZ_VIEW_FIT: &str = "rkz-fit";
+
+fn rkz_view_shown(stored: String) -> String {
+    match stored.as_str() {
+        "adaptive" => RKZ_VIEW_AUTO.to_owned(),
+        RKZ_VIEW_FIT => "adaptive".to_owned(),
+        _ => stored,
+    }
+}
+
+fn rkz_view_stored(value: String) -> String {
+    match value.as_str() {
+        RKZ_VIEW_AUTO => "adaptive".to_owned(),
+        "adaptive" => RKZ_VIEW_FIT.to_owned(),
+        _ => value,
     }
 }
 

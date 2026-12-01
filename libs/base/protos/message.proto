@@ -602,6 +602,20 @@ message DisplayResolution {
 
 message SupportedResolutions { repeated Resolution resolutions = 1; }
 
+// rkz: where the work goes on at the controlled computer: its active window and, when the system
+// knows it, the text caret, both in the coordinates of the displays. A view that does not show the
+// whole screen moves there by itself.
+message RkzFocus {
+  sint32 x = 1;
+  sint32 y = 2;
+  sint32 w = 3;
+  sint32 h = 4;
+  // the caret: its top and its height, 0 when not known
+  sint32 cx = 5;
+  sint32 cy = 6;
+  sint32 ch = 7;
+}
+
 message SwitchDisplay {
   int32 display = 1;
   sint32 x = 2;
@@ -704,6 +718,8 @@ message OptionMessage {
   // microphone, mixed into one stream when both are wanted
   BoolOption rkz_sys_sound = 1001;
   BoolOption rkz_mic = 1002;
+  // rkz: the controlling side asks to be told where the person is working (RkzFocus)
+  BoolOption rkz_focus = 1003;
 }
 
 message TestDelay {
@@ -876,6 +892,7 @@ message Misc {
     // is rebuilt, and held again, the next time it is shown, before any connection names it
     // by id again, so the shape just selected is always there to give.
     uint64 request_cursor_data = 39;
+    RkzFocus rkz_focus = 1001;
   }
 }
 

@@ -2038,7 +2038,7 @@ class _DisplayState extends State<_Display> {
       _Radio(context,
           value: kRemoteViewStyleAdaptive,
           groupValue: groupValue,
-          label: 'Scale adaptive',
+          label: 'Авто',
           onChanged: isOptFixed ? null : onChanged),
     ]);
   }
