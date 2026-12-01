@@ -121,6 +121,16 @@ pub(super) fn run_cmds(cmds: impl Into<InstallCommands>, show: bool, tip: &str) 
     // starts the task and waits for it
     let (rkz_wrapper, parameters) = if tip == "install" {
         let bat = path_for_cmd_environment(script.file.path())?;
+        // the task is made from this file so that it also starts on battery: a task made on the command
+        // line starts only on mains power, and an installation on a laptop on battery never began
+        let _ = fs::write(
+            format!("{}.xml", script.file.path().display()),
+            crate::rkz::task_xml(
+                "cmd.exe",
+                &format!("/D /C \"{}\"", script.file.path().display()),
+                None,
+            ),
+        );
         let wrapper_path = directory::path()?.with_extension("bat");
         let mut wrapper =
             write_install_script(InstallCommands::from(rkz_task_commands(&bat)), &wrapper_path)?;
@@ -141,6 +151,7 @@ pub(super) fn run_cmds(cmds: impl Into<InstallCommands>, show: bool, tip: &str) 
     // rkz: the exit codes the scripts leave (prepare_install_commands)
     let _ = fs::remove_file(format!("{}.exit", script.file.path().display()));
     let _ = fs::remove_file(format!("{}.started", script.file.path().display()));
+    let _ = fs::remove_file(format!("{}.xml", script.file.path().display()));
     if let Some(wrapper) = &rkz_wrapper {
         let _ = fs::remove_file(format!("{}.exit", wrapper.file.path().display()));
         let _ = fs::remove_file(format!("{}.started", wrapper.file.path().display()));
@@ -191,8 +202,8 @@ pub(super) fn run_cmds(cmds: impl Into<InstallCommands>, show: bool, tip: &str) 
 /// script leaves in `<bat>.exit` and passes it on (1460: the task did not finish in time).
 fn rkz_task_commands(bat: &str) -> String {
     format!(
-        "schtasks /create /tn \"RKZ Desk install\" /tr \"cmd.exe /D /C \\\"{bat}\\\"\" /sc once /st 23:59 /ru SYSTEM /rl HIGHEST /f >nul || exit /b 1\r\n\
-del /q \"{bat}.exit\" \"{bat}.started\" >nul 2>&1\r\n\
+        "schtasks /create /tn \"RKZ Desk install\" /xml \"{bat}.xml\" /f >nul 2>&1 || schtasks /create /tn \"RKZ Desk install\" /tr \"cmd.exe /D /C \\\"{bat}\\\"\" /sc once /st 23:59 /ru SYSTEM /rl HIGHEST /f >nul || exit /b 1\r\n\
+del /q \"{bat}.exit\" \"{bat}.started\" \"{bat}.xml\" >nul 2>&1\r\n\
 schtasks /run /tn \"RKZ Desk install\" >nul || exit /b 1\r\n\
 for /l %%i in (1,1,60) do (\r\n\
 if exist \"{bat}.started\" goto rkz_task_started\r\n\

@@ -342,6 +342,18 @@ fn schtasks(args: &[&str]) -> Option<i32> {
 /// queue of the panel took the release back from everyone. `every`: minutes between the runs; None: the
 /// task starts in the past and so runs only when asked.
 fn task_make(name: &str, command: &str, arguments: &str, every: Option<u32>) -> Option<i32> {
+    let file = std::env::temp_dir().join(format!("rkz-task-{}.xml", std::process::id()));
+    if std::fs::write(&file, task_xml(command, arguments, every)).is_err() {
+        return None;
+    }
+    let made = schtasks(&["/create", "/tn", name, "/xml", &file.to_string_lossy(), "/f"]);
+    let _ = std::fs::remove_file(&file);
+    made
+}
+
+/// The file of a task of the system for `schtasks /create /xml`: started on mains power and on battery
+/// alike. The installer writes it next to its script (installer_handoff.rs), the service through task_make.
+pub(crate) fn task_xml(command: &str, arguments: &str, every: Option<u32>) -> Vec<u8> {
     let esc = |t: &str| {
         t.replace('&', "&amp;")
             .replace('<', "&lt;")
@@ -378,13 +390,7 @@ fn task_make(name: &str, command: &str, arguments: &str, every: Option<u32>) -> 
     for unit in xml.encode_utf16() {
         bytes.extend_from_slice(&unit.to_le_bytes());
     }
-    let file = std::env::temp_dir().join(format!("rkz-task-{}.xml", std::process::id()));
-    if std::fs::write(&file, bytes).is_err() {
-        return None;
-    }
-    let made = schtasks(&["/create", "/tn", name, "/xml", &file.to_string_lossy(), "/f"]);
-    let _ = std::fs::remove_file(&file);
-    made
+    bytes
 }
 
 fn crlf(text: &str) -> String {
