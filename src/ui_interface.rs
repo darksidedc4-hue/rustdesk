@@ -234,8 +234,17 @@ pub fn is_option_fixed(key: &str) -> bool {
 
 #[inline]
 pub fn get_local_option(key: String) -> String {
-    crate::get_local_option(&key)
+    let value = crate::get_local_option(&key);
+    if key.starts_with(RKZ_SAVED_ENTER) && !value.is_empty() {
+        return hbb_common::password_security::decrypt_str_or_original(&value, "00").0;
+    }
+    value
 }
+
+// rkz: the password for entering a computer that the person asked to remember. It lies in the settings
+// file encrypted the way the program keeps its other saved passwords (readable on this computer only),
+// not as plain text; the screens read and write it through the ordinary local options.
+const RKZ_SAVED_ENTER: &str = "rkz-enter-pw-";
 
 #[inline]
 #[cfg(feature = "flutter")]
@@ -255,6 +264,11 @@ pub fn get_builtin_option(key: &str) -> String {
 
 #[inline]
 pub fn set_local_option(key: String, value: String) {
+    let value = if key.starts_with(RKZ_SAVED_ENTER) && !value.is_empty() {
+        hbb_common::password_security::encrypt_str_or_original(&value, "00", 128)
+    } else {
+        value
+    };
     LocalConfig::set_option(key.clone(), value);
 }
 

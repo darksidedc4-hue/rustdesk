@@ -56,6 +56,15 @@ Future<dynamic> _rkzRequest(String path,
 Future<({String pass, String why, bool manual, bool ask})> rkzSecret(String id,
     {String enterPw = ''}) async {
   final peer = id.replaceAll(' ', '');
+  // a password for entering this computer remembered earlier goes with the request by itself; one the
+  // panel no longer takes is forgotten, and the person is asked again
+  final saved = enterPw.isEmpty ? _rkzEnterSaved(peer) : '';
+  final pw = enterPw.isNotEmpty ? enterPw : saved;
+  forget(dynamic got) {
+    if (saved.isNotEmpty && got is Map && got['locked'] != true) {
+      _rkzEnterSave(peer, '');
+    }
+  }
   var why = 'Войдите в учётную запись: подключаться можно только под учёткой '
       'администратора или с компьютера, которому в панели дано право входа.';
   if (bind.mainGetLocalOption(key: 'access_token').isNotEmpty) {
@@ -63,7 +72,7 @@ Future<({String pass, String why, bool manual, bool ask})> rkzSecret(String id,
     final got = await rkzPanel('api/client/pass', body: {
       'peer': peer,
       'me': {'id': await bind.mainGetMyId(), 'uuid': await bind.mainGetUuid()},
-      if (enterPw.isNotEmpty) 'enter_pw': enterPw,
+      if (pw.isNotEmpty) 'enter_pw': pw,
     });
     final pass = got is Map ? '${got['pass'] ?? ''}' : '';
     if (pass.isNotEmpty) {
@@ -72,6 +81,7 @@ Future<({String pass, String why, bool manual, bool ask})> rkzSecret(String id,
     if (got is Map && '${got['why'] ?? ''}'.isNotEmpty) why = '${got['why']}';
     // entered by its own password: the same question would come back if asked as this computer
     if (got is Map && got['enter_pw'] == true) {
+      forget(got);
       return (pass: '', why: why, manual: false, ask: got['locked'] != true);
     }
     // asked as this computer the answer would be the same
@@ -84,11 +94,12 @@ Future<({String pass, String why, bool manual, bool ask})> rkzSecret(String id,
     'peer': peer,
     'id': await bind.mainGetMyId(),
     'uuid': await bind.mainGetUuid(),
-    if (enterPw.isNotEmpty) 'enter_pw': enterPw,
+    if (pw.isNotEmpty) 'enter_pw': pw,
   });
   final pass = got is Map ? '${got['pass'] ?? ''}' : '';
   if (pass.isNotEmpty) return (pass: pass, why: '', manual: false, ask: false);
   if (got is Map && got['enter_pw'] == true) {
+    forget(got);
     return (
       pass: '',
       why: '${got['why'] ?? why}',
@@ -102,6 +113,14 @@ Future<({String pass, String why, bool manual, bool ask})> rkzSecret(String id,
   if (got == null) why = 'Панель не отвечает, пропуск взять негде.';
   return (pass: '', why: why, manual: false, ask: false);
 }
+
+/// The password for entering the computer [peer] remembered on this one ('' when none), and saving it
+/// ('' forgets). Kept encrypted by the program (ui_interface.rs, RKZ_SAVED_ENTER).
+String _rkzEnterSaved(String peer) =>
+    bind.mainGetLocalOption(key: 'rkz-enter-pw-$peer');
+
+void _rkzEnterSave(String peer, String password) =>
+    bind.mainSetLocalOption(key: 'rkz-enter-pw-$peer', value: password);
 
 /// A one-time pass for this computer, or null. Asked before a session starts, so that it starts
 /// already logged in.
@@ -179,6 +198,8 @@ Future<void> rkzLoginByPanel(
 void _rkzEnterDialog(SessionID sessionId, String peerId,
     OverlayDialogManager dm, String text) {
   final controller = TextEditingController();
+  // the choice is remembered: who once declined to keep the password is not offered a ticked box again
+  var remember = bind.mainGetLocalOption(key: 'rkz-enter-remember') != 'N';
   dm.dismissAll();
   dm.show((setState, close, context) {
     submit() async {
@@ -189,6 +210,9 @@ void _rkzEnterDialog(SessionID sessionId, String peerId,
       final got = await rkzSecret(peerId, enterPw: password);
       dm.dismissAll();
       if (got.pass.isNotEmpty) {
+        bind.mainSetLocalOption(
+            key: 'rkz-enter-remember', value: remember ? '' : 'N');
+        _rkzEnterSave(peerId.replaceAll(' ', ''), remember ? password : '');
         // typing took time: a request from the computer right after this login means it refused the pass
         _rkzAsked[sessionId.toString()] = DateTime.now();
         bind.sessionLogin(
@@ -236,6 +260,21 @@ void _rkzEnterDialog(SessionID sessionId, String peerId,
             autofocus: true,
             decoration: const InputDecoration(labelText: 'Пароль для входа'),
             onSubmitted: (_) => submit(),
+          ),
+          const SizedBox(height: 6),
+          InkWell(
+            onTap: () => setState(() => remember = !remember),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Checkbox(
+                  value: remember,
+                  onChanged: (v) => setState(() => remember = v ?? false),
+                ),
+                const Flexible(
+                    child: Text('Запомнить пароль на этом компьютере')),
+              ],
+            ),
           ),
         ],
       ),
