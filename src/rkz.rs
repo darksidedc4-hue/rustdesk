@@ -1336,6 +1336,8 @@ pub fn session_end(peer: String, end: Option<(String, String, bool)>, transport:
             Some((t, text, _)) if t == "restarting" => ("restart", text.clone()),
             Some((_, text, true)) => ("drop", text.clone()),
             Some((_, text, false)) if text.to_lowercase().contains("offline") => ("offline", text.clone()),
+            // the person at the other computer closed the connection: an end on purpose, not an error
+            Some((_, text, false)) if text.contains("Closed manually by the peer") => ("closed", text.clone()),
             Some((_, text, false)) => ("error", text.clone()),
         };
         let body = json!({

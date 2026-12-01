@@ -1711,8 +1711,15 @@ impl Connection {
                             if text.trim().is_empty() {
                                 return Ok(text);
                             }
-                            let server_err = serde_json::from_str::<Value>(&text)
-                                .ok()
+                            // rkz: our api server answers a stored record with {"code":0,"message":"success"},
+                            // not with an empty body. Taken for a failure, every record was sent three
+                            // times (the server does not know the nonce), and the log of connections
+                            // showed each connection three times.
+                            let parsed = serde_json::from_str::<Value>(&text).ok();
+                            if parsed.as_ref().and_then(|v| v.get("code")?.as_i64()) == Some(0) {
+                                return Ok(text);
+                            }
+                            let server_err = parsed
                                 .and_then(|v| v.get("error")?.as_str().map(|s| s.to_owned()))
                                 .filter(|e| !e.is_empty());
                             let (label, detail) = match &server_err {
