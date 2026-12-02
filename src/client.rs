@@ -3115,11 +3115,13 @@ impl LoginConfigHandler {
         self.supported_encoding = Default::default();
         self.clear_restarting_remote_device();
         // Three scopes: what was decided about this PEER, what this CLIENT is set up as (proxy),
-        // and what its TRANSPORT forces (ws). Only the first may be written back to the peer's
-        // config — persisting the others would make a local setup a permanent peer property.
-        self.peer_relay =
-            config::option2bool("force-always-relay", &self.get_option("force-always-relay"))
-                || force_relay;
+        // and what its TRANSPORT forces (ws).
+        // rkz: the relay asked for this connection (a link with relay, the "via relay" button)
+        // holds for this session only. The saved "force-always-relay" is not read: it was written
+        // by one press of that button after a failed attempt, could not be seen or removed in our
+        // program, and kept two computers of one network on the relay for good. Going via the
+        // relay for every computer is the "via relay" choice in the connection settings.
+        self.peer_relay = force_relay;
         self.policy_relay = self.peer_relay || Config::is_proxy();
         self.force_relay = self.policy_relay || use_ws();
         if let Some((real_id, server, key)) = &self.other_server {
@@ -3923,13 +3925,9 @@ impl LoginConfigHandler {
                     .insert("other-server-key".to_owned(), c.clone());
             }
         }
-        // peer_relay only — see `initialize`: neither the proxy nor the WebSocket transport is a
-        // fact about this peer, and writing one here makes it permanent.
-        if self.peer_relay {
-            config
-                .options
-                .insert("force-always-relay".to_owned(), "Y".to_owned());
-        }
+        // rkz: the relay is never written to the peer's config (see `initialize`); a mark left by
+        // an older release is wiped on the first login, so the file holds no dead setting.
+        config.options.remove("force-always-relay");
         #[cfg(feature = "flutter")]
         {
             // sync connected password to personal ab automatically if it is not shared password

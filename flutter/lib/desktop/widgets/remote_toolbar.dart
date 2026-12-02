@@ -187,19 +187,6 @@ int _monitorMenuQuarterTurns(_ToolbarEdge edge) {
   }
 }
 
-IconData _toolbarCollapseIcon(_ToolbarEdge edge, bool isCollapsed) {
-  switch (edge) {
-    case _ToolbarEdge.top:
-      return isCollapsed ? Icons.expand_more : Icons.expand_less;
-    case _ToolbarEdge.bottom:
-      return isCollapsed ? Icons.expand_less : Icons.expand_more;
-    case _ToolbarEdge.left:
-      return isCollapsed ? Icons.chevron_right : Icons.chevron_left;
-    case _ToolbarEdge.right:
-      return isCollapsed ? Icons.chevron_left : Icons.chevron_right;
-  }
-}
-
 class _ToolbarDockingOptions {
   _ToolbarDockingOptions({
     required this.edge,
@@ -240,34 +227,16 @@ void _cacheToolbarDockingOptions({
   cached.multiEdgeEnabled = multiEdgeEnabled;
 }
 
+// rkz: the toolbar opens only while the pointer is on it and folds back once the pointer is on the
+// remote screen. It cannot be pinned or left open: no pin, no arrow, no "collapse toolbar"
+// setting, and a pin saved by an older release is not read.
 class ToolbarState {
-  late RxBool _pin;
-
-  RxBool collapse = false.obs;
+  RxBool collapse = true.obs;
   RxBool hide = false.obs;
 
   // Track initialization state to prevent flickering
   final RxBool initialized = false.obs;
   bool _isInitializing = false;
-
-  ToolbarState() {
-    _pin = RxBool(false);
-    final s = bind.getLocalFlutterOption(k: kOptionRemoteMenubarState);
-    if (s.isEmpty) {
-      return;
-    }
-
-    try {
-      final m = jsonDecode(s);
-      if (m != null) {
-        _pin = RxBool(m['pin'] ?? false);
-      }
-    } catch (e) {
-      debugPrint('Failed to decode toolbar state ${e.toString()}');
-    }
-  }
-
-  bool get pin => _pin.value;
 
   /// Initialize all toolbar states from session options.
   /// This should be called once when the toolbar is first created.
@@ -276,51 +245,19 @@ class ToolbarState {
     _isInitializing = true;
 
     try {
-      // Load both states in parallel for better performance
-      final results = await Future.wait([
-        bind.sessionGetToggleOption(
-            sessionId: sessionId, arg: kOptionCollapseToolbar),
-        bind.sessionGetToggleOption(
-            sessionId: sessionId, arg: kOptionHideToolbar),
-      ]);
-
-      collapse.value = results[0] ?? false;
-      hide.value = results[1] ?? false;
+      hide.value = await bind.sessionGetToggleOption(
+              sessionId: sessionId, arg: kOptionHideToolbar) ??
+          false;
     } finally {
       _isInitializing = false;
       initialized.value = true;
     }
   }
 
-  switchCollapse(SessionID sessionId) async {
-    bind.sessionToggleOption(
-        sessionId: sessionId, value: kOptionCollapseToolbar);
-    collapse.value = !collapse.value;
-  }
-
   // Switch hide state for entire toolbar visibility
   switchHide(SessionID sessionId) async {
     bind.sessionToggleOption(sessionId: sessionId, value: kOptionHideToolbar);
     hide.value = !hide.value;
-  }
-
-  switchPin() async {
-    _pin.value = !_pin.value;
-    // Save everytime changed, as this func will not be called frequently
-    await _savePin();
-  }
-
-  setPin(bool v) async {
-    if (_pin.value != v) {
-      _pin.value = v;
-      // Save everytime changed, as this func will not be called frequently
-      await _savePin();
-    }
-  }
-
-  _savePin() async {
-    bind.setLocalFlutterOption(
-        k: kOptionRemoteMenubarState, v: jsonEncode({'pin': _pin.value}));
   }
 }
 
@@ -493,7 +430,6 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
 
   RxBool get collapse => widget.state.collapse;
   RxBool get hide => widget.state.hide;
-  bool get pin => widget.state.pin;
 
   PeerInfo get pi => widget.ffi.ffiModel.pi;
   FfiModel get ffiModel => widget.ffi.ffiModel;
@@ -646,8 +582,9 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
     });
 
     _debouncerHide = Debouncer<int>(
-      // rkz: 3 s: the toolbar opens by a hover now, it should not stay long after the pointer left
-      Duration(milliseconds: 3000),
+      // rkz: half a second after the pointer is back on the remote screen: enough to cross a gap
+      // between the toolbar and its menu, short enough that the toolbar does not hang over the screen
+      Duration(milliseconds: 500),
       onChanged: _debouncerHideProc,
       initialValue: 0,
     );
@@ -671,7 +608,7 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
   }
 
   _debouncerHideProc(int v) {
-    if (!pin && collapse.isFalse && _isCursorOverImage && _dragging.isFalse) {
+    if (collapse.isFalse && _isCursorOverImage && _dragging.isFalse) {
       collapse.value = true;
     }
   }
@@ -772,29 +709,34 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
       final borderRadius = _collapseHandleBorderRadius(edge);
       return Offstage(
         offstage: _dragging.isTrue,
-        child: Material(
-          elevation: _ToolbarTheme.elevation,
-          shadowColor: MyTheme.color(context).shadow,
-          borderRadius: borderRadius,
-          child: _DraggableShowHide(
-            id: widget.id,
-            ffi: widget.ffi,
-            sessionId: widget.ffi.sessionId,
-            dragging: _dragging,
-            fraction: _fraction,
-            edge: _edge,
-            previewEdge: _previewEdge,
-            previewFraction: _previewFraction,
-            toolbarSize: _toolbarSize,
-            markDragEpoch: _markToolbarDragEpoch,
-            syncDockingOptionsAfterDragIfNeeded:
-                _syncDockingOptionsAfterDragIfNeeded,
-            isHorizontal: isHorizontal,
-            multiEdgeEnabled: _multiEdgeEnabled.value,
-            toolbarState: widget.state,
-            setFullscreen: _setFullscreen,
-            setMinimize: _minimize,
+        // rkz: the folded handle stays over the remote screen all the time; half see-through, it
+        // hides less of the screen. The pointer on it opens the toolbar, which is drawn solid.
+        child: Opacity(
+          opacity: collapse.isTrue ? 0.5 : 1.0,
+          child: Material(
+            elevation: _ToolbarTheme.elevation,
+            shadowColor: MyTheme.color(context).shadow,
             borderRadius: borderRadius,
+            child: _DraggableShowHide(
+              id: widget.id,
+              ffi: widget.ffi,
+              sessionId: widget.ffi.sessionId,
+              dragging: _dragging,
+              fraction: _fraction,
+              edge: _edge,
+              previewEdge: _previewEdge,
+              previewFraction: _previewFraction,
+              toolbarSize: _toolbarSize,
+              markDragEpoch: _markToolbarDragEpoch,
+              syncDockingOptionsAfterDragIfNeeded:
+                  _syncDockingOptionsAfterDragIfNeeded,
+              isHorizontal: isHorizontal,
+              multiEdgeEnabled: _multiEdgeEnabled.value,
+              toolbarState: widget.state,
+              setFullscreen: _setFullscreen,
+              setMinimize: _minimize,
+              borderRadius: borderRadius,
+            ),
           ),
         ),
       );
@@ -3640,19 +3582,6 @@ class _DraggableShowHideState extends State<_DraggableShowHide> {
                   ),
                 ),
               )),
-        buttonWrapper(
-          () => setState(() {
-            widget.toolbarState.switchCollapse(widget.sessionId);
-          }),
-          Obx((() => Tooltip(
-                message: translate(
-                    collapse.isFalse ? 'Hide Toolbar' : 'Show Toolbar'),
-                child: Icon(
-                  _toolbarCollapseIcon(widget.edge.value, collapse.isTrue),
-                  size: iconSize,
-                ),
-              ))),
-        ),
         if (isWebDesktop)
           Obx(() {
             if (collapse.isFalse) {

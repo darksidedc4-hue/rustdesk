@@ -216,7 +216,8 @@ class ShortcutModel {
       includeSwitchSidesShortcut: isDesktop,
       includeRecordingShortcut: !isWeb && !isIOS,
       includeResetCanvasShortcut: isMobile,
-      includePinToolbarShortcut: desktopLayout,
+      // rkz: the toolbar cannot be pinned (see ToolbarState)
+      includePinToolbarShortcut: false,
       includeViewModeShortcut: true,
       includeVoiceCallShortcut: !isWeb && !isIOS,
       excludedActions: Set.unmodifiable({
@@ -442,9 +443,6 @@ void registerSessionShortcutActions(
   if (toolbarState != null) {
     ffi.shortcutModel.register(kShortcutActionToggleToolbar, () {
       toolbarState.switchHide(sessionId);
-    });
-    ffi.shortcutModel.register(kShortcutActionPinToolbar, () {
-      toolbarState.switchPin();
     });
   }
 

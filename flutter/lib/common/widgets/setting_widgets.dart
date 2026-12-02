@@ -218,8 +218,6 @@ List<(String, String)> otherDefaultSettings() {
     ('View Mode', kOptionViewOnly),
     if ((isDesktop || isWebDesktop))
       ('show_monitors_tip', kKeyShowMonitorsToolbar),
-    if ((isDesktop || isWebDesktop))
-      ('Collapse toolbar', kOptionCollapseToolbar),
     ('Show remote cursor', kOptionShowRemoteCursor),
     ('Follow remote cursor', kOptionFollowRemoteCursor),
     ('Follow remote window focus', kOptionFollowRemoteWindow),
