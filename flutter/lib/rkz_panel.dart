@@ -347,31 +347,175 @@ Future<void> rkzRefreshBusy() async {
   }
 }
 
-/// Runs a quick action on the computer of the open session and tells how it went. The service
-/// there takes it from the panel within a few seconds.
-Future<void> rkzQuickAction(String id, String kind, String title) async {
-  final got = await rkzPanel('api/client/action',
-      body: {'peer': id.replaceAll(' ', ''), 'kind': kind});
-  if (got is! Map || got['ok'] != true) {
-    showToast('$title: панель не приняла действие');
+// ---------------------------------------------------------------- ready commands
+
+/// The output of a command without the line with its exit code, when it went well.
+String _rkzCleanOut(String out) {
+  final t = out.replaceFirst(RegExp(r'^код завершения 0\r?\n?'), '').trim();
+  return t.isEmpty ? 'Готово.' : t;
+}
+
+/// The window of ready commands for the computer of the open session. The list is kept in the
+/// panel (section «Команды»), the service on that computer runs the chosen command and the result
+/// is shown here.
+Future<void> rkzCommandsDialog(String id, OverlayDialogManager dm) async {
+  final got = await rkzPanel('api/client/commands');
+  if (got is! List) {
+    showToast('Команды: панель не ответила');
     return;
   }
-  showToast('$title: отправлено');
-  // a hung print service is waited for and killed: that takes more than a minute at worst
-  for (var i = 0; i < 40; i++) {
-    await Future.delayed(const Duration(seconds: 3));
-    final st = await rkzPanel('api/client/action/state', body: {'id': got['id']});
-    if (st is! Map) continue;
-    if (st['state'] == 'done') {
-      showToast('$title: ${st['result']}');
-      return;
-    }
-    if (st['state'] == 'fail') {
-      showToast('$title: не получилось, ${st['result']}');
-      return;
-    }
+  final cmds = got.whereType<Map>().toList();
+  if (cmds.isEmpty) {
+    showToast('Команд в панели пока нет');
+    return;
   }
-  showToast('$title: компьютер не ответил за две минуты');
+  final groups = <String, List<Map>>{};
+  for (final c in cmds) {
+    groups.putIfAbsent('${c['grp'] ?? ''}', () => []).add(c);
+  }
+  var running = '';
+  var outTitle = '';
+  var out = '';
+  var bad = false;
+  var open = true;
+  dm.show((setState, close, context) {
+    final dim = Theme.of(context).textTheme.titleLarge?.color?.withOpacity(0.6);
+    void upd(VoidCallback f) {
+      if (open) setState(f);
+    }
+
+    void shut() {
+      open = false;
+      close();
+    }
+
+    Future<void> run(Map c) async {
+      if (running.isNotEmpty) return;
+      upd(() {
+        running = '${c['id']}';
+        outTitle = '${c['title']}';
+        out = 'Отправлено, жду компьютер…';
+        bad = false;
+      });
+      final r = await rkzPanel('api/client/command',
+          body: {'peer': id.replaceAll(' ', ''), 'cmd': c['id']});
+      if (r is! Map || r['ok'] != true) {
+        upd(() {
+          running = '';
+          bad = true;
+          out = r is Map && r['error'] != null
+              ? '${r['error']}'
+              : 'Панель не приняла команду';
+        });
+        return;
+      }
+      final limit = (c['limit'] is int ? c['limit'] as int : 120) + 60;
+      final until = DateTime.now().add(Duration(seconds: limit));
+      while (open && DateTime.now().isBefore(until)) {
+        await Future.delayed(const Duration(seconds: 3));
+        final st =
+            await rkzPanel('api/client/action/state', body: {'id': r['id']});
+        if (st is! Map) continue;
+        if (st['state'] == 'done' || st['state'] == 'fail') {
+          upd(() {
+            running = '';
+            bad = st['state'] == 'fail';
+            out = _rkzCleanOut('${st['result'] ?? ''}');
+          });
+          return;
+        }
+        if (st['state'] == 'sent' && out != 'Выполняется…') {
+          upd(() => out = 'Выполняется…');
+        }
+      }
+      upd(() {
+        running = '';
+        bad = true;
+        out = 'Компьютер не ответил вовремя. Итог появится в панели, '
+            'в разделе «Действия».';
+      });
+    }
+
+    return CustomAlertDialog(
+      title: const Text('Команды'),
+      content: SizedBox(
+        width: 680,
+        height: 560,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              flex: 3,
+              child: ListView(children: [
+                for (final g in groups.entries) ...[
+                  Padding(
+                    padding: const EdgeInsets.only(top: 10, bottom: 4),
+                    child: Text(g.key.isEmpty ? 'Прочее' : g.key,
+                        style: TextStyle(
+                            fontSize: 12,
+                            color: dim,
+                            fontWeight: FontWeight.w700)),
+                  ),
+                  for (final c in g.value)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: Row(children: [
+                        Expanded(
+                          child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text('${c['title']}',
+                                    style: const TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w600)),
+                                if ('${c['note'] ?? ''}'.isNotEmpty)
+                                  Text('${c['note']}',
+                                      style:
+                                          TextStyle(fontSize: 12, color: dim)),
+                              ]),
+                        ),
+                        const SizedBox(width: 12),
+                        dialogButton(
+                            running == '${c['id']}' ? 'Идёт…' : 'Выполнить',
+                            onPressed: running.isEmpty ? () => run(c) : null,
+                            isOutline: true),
+                      ]),
+                    ),
+                ],
+              ]),
+            ),
+            if (outTitle.isNotEmpty) ...[
+              const Divider(height: 18),
+              Text(outTitle,
+                  style: const TextStyle(
+                      fontSize: 13, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 6),
+              Expanded(
+                flex: 2,
+                child: Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                      border: Border.all(
+                          color: (dim ?? Colors.grey).withOpacity(0.3)),
+                      borderRadius: BorderRadius.circular(6)),
+                  child: SingleChildScrollView(
+                    child: SelectableText(out,
+                        style: TextStyle(
+                            fontSize: 12,
+                            fontFamily: 'Consolas',
+                            color: bad ? const Color(0xFFC0392B) : null)),
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [dialogButton('Закрыть', onPressed: shut)],
+      onCancel: shut,
+    );
+  });
 }
 
 // ---------------------------------------------------------------- what the panel knows about each computer
@@ -539,6 +683,10 @@ Future<void> rkzShowCard(String id) async {
     final free = n('free'), total = n('total');
     row('Диск ${s('disk')}',
         'свободно ${_rkzGb(free)} из ${_rkzGb(total)}${free < total / 10 ? ', мало места' : ''}');
+  }
+  // what the panel thinks needs attention: little room, long without a restart, a printer in trouble
+  if (got['alerts'] is List && (got['alerts'] as List).isNotEmpty) {
+    row('Внимание', (got['alerts'] as List).map((e) => '$e').join('\n'));
   }
   row('Windows', s('os'));
   row('Процессор', s('cpu'));

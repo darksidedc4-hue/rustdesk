@@ -123,6 +123,8 @@ class FfiModel with ChangeNotifier {
   Timer? _timer;
   Timer? _restartReconnectDelayTimer;
   var _reconnects = 1;
+  // rkz: when «Перезагрузить» was pressed: Windows is away for a minute or three, see showMsgBox
+  DateTime? _rkzRebootAt;
   DateTime? _offlineReconnectStartTime;
   bool _androidDocumentPickerActive = false;
   bool _androidDocumentPickerInterruptedConnection = false;
@@ -937,6 +939,7 @@ class FfiModel with ChangeNotifier {
       enterUserLoginAndPasswordDialog(
           sessionId, dialogManager, 'terminal-admin-login-tip');
     } else if (type == 'restarting') {
+      _rkzRebootAt ??= DateTime.now();
       // Treat restart messages as reconnect control events. Rust still sends
       // title/text for legacy UI and translation reuse; Flutter keeps the last
       // frame briefly, then shows the Connecting overlay.
@@ -957,6 +960,7 @@ class FfiModel with ChangeNotifier {
         });
       }
     } else if (type == 'restarting-show') {
+      _rkzRebootAt ??= DateTime.now();
       _restartReconnectDelayTimer?.cancel();
       _restartReconnectDelayTimer = null;
       reconnect(dialogManager, sessionId, false);
@@ -1074,6 +1078,25 @@ class FfiModel with ChangeNotifier {
   showMsgBox(SessionID sessionId, String type, String title, String text,
       String link, bool hasRetry, OverlayDialogManager dialogManager,
       {bool? hasCancel}) async {
+    // rkz: after «Перезагрузить» the computer is off the network until Windows starts: one steady
+    // note and a new attempt every 5 seconds for up to 5 minutes instead of errors with a growing
+    // countdown; the pass from the panel is taken again by itself (rkzLoginByPanel)
+    final reboot = _rkzRebootAt;
+    if (reboot != null) {
+      if (DateTime.now().difference(reboot).inMinutes < 5 &&
+          (hasRetry || type.contains('error'))) {
+        _timer?.cancel();
+        dialogManager.dismissAll();
+        dialogManager.showLoading(
+            'Компьютер перезагружается, подключусь сам, как только он загрузится…',
+            onCancel: closeConnection);
+        _timer = Timer(const Duration(seconds: 5), () {
+          reconnect(dialogManager, sessionId, false);
+        });
+        return;
+      }
+      _rkzRebootAt = null;
+    }
     // rkz: a connection that dropped is reconnected quietly: a short note instead of the error,
     // attempts after 1, 2, 4 and 8 seconds; the error with its countdown only if they fail
     if (hasRetry && _reconnects <= 8) {
@@ -1476,6 +1499,7 @@ class FfiModel with ChangeNotifier {
       if (displays.isNotEmpty) {
         _reconnects = 1;
         _offlineReconnectStartTime = null;
+        _rkzRebootAt = null;
         resetRestartReconnectState();
         waitForFirstImage.value = true;
         isRefreshing = false;

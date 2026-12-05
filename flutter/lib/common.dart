@@ -257,7 +257,7 @@ String get kRkzPanelUrl {
 }
 
 // rkz: number of our own release, shown next to the upstream version.
-const String kRkzRelease = '1.9.64';
+const String kRkzRelease = '1.9.66';
 
 class MyTheme {
   MyTheme._();

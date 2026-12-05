@@ -779,6 +779,8 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
 
     toolbarItems
         .add(_ControlMenu(id: widget.id, ffi: widget.ffi, state: widget.state));
+    // rkz: ready commands as a button of their own (the owner, 06.12), not inside «Действия»
+    toolbarItems.add(_RkzCommandsMenu(id: widget.id, ffi: widget.ffi));
     toolbarItems.add(_DisplayMenu(
       id: widget.id,
       ffi: widget.ffi,
@@ -2929,6 +2931,33 @@ class _RecordMenu extends StatelessWidget {
   }
 }
 
+class _RkzCommandsMenu extends StatelessWidget {
+  final String id;
+  final FFI ffi;
+  const _RkzCommandsMenu({Key? key, required this.id, required this.ffi})
+      : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    // the service runs the commands, so only on a Windows computer and in a full session
+    return Obx(() {
+      final pi = ffi.ffiModel.pi;
+      if (ffi.connType != ConnType.defaultConn ||
+          !pi.isSet.value ||
+          pi.platform != kPeerPlatformWindows) {
+        return Offstage();
+      }
+      return _IconMenuButton(
+        assetName: 'assets/commands.svg',
+        tooltip: 'Готовые команды для этого компьютера',
+        onPressed: () => rkzCommandsDialog(id, ffi.dialogManager),
+        color: _ToolbarTheme.blueColor,
+        hoverColor: _ToolbarTheme.hoverBlueColor,
+      );
+    });
+  }
+}
+
 class _CloseMenu extends StatelessWidget {
   final String id;
   final FFI ffi;
@@ -2958,6 +2987,7 @@ const _kRkzToolbarLabels = {
   'assets/display_switcher.svg': 'Монитор',
   'assets/actions.svg': 'Действия',
   'assets/display.svg': 'Экран',
+  'assets/commands.svg': 'Команды',
   'assets/voice_call.svg': 'Звонок',
   'assets/call_wait.svg': 'Отмена',
   'assets/rec.svg': 'Запись',

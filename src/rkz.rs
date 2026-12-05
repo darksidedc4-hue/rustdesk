@@ -818,9 +818,63 @@ fn sys_info() -> Value {
         "free": free,
         "total": total,
         "mac": panel_mac(),
+        "printers": printers_state(),
         "upd": log_tail("rkz-update.log", 900),
         "guard": log_tail("rkz-guard.log", 500),
     })
+}
+
+/// The printers of this computer with their state flags and queue, for the warnings in the panel.
+/// Printers to a file, fax, PDF or OneNote cannot break and are left out.
+fn printers_state() -> Vec<Value> {
+    use winapi::um::winspool::{EnumPrintersW, PRINTER_ENUM_LOCAL, PRINTER_INFO_2W};
+    let mut out = vec![];
+    let text = |w: *mut u16| -> String {
+        if w.is_null() {
+            return String::new();
+        }
+        let mut n = 0;
+        unsafe {
+            while n < 1000 && *w.add(n) != 0 {
+                n += 1;
+            }
+            String::from_utf16_lossy(std::slice::from_raw_parts(w, n))
+        }
+    };
+    unsafe {
+        let (mut need, mut count) = (0u32, 0u32);
+        EnumPrintersW(PRINTER_ENUM_LOCAL, std::ptr::null_mut(), 2, std::ptr::null_mut(), 0, &mut need, &mut count);
+        if need == 0 {
+            return out;
+        }
+        // u64 so that the records inside are aligned
+        let mut buf = vec![0u64; (need as usize + 7) / 8];
+        if EnumPrintersW(
+            PRINTER_ENUM_LOCAL,
+            std::ptr::null_mut(),
+            2,
+            buf.as_mut_ptr() as *mut u8,
+            need,
+            &mut need,
+            &mut count,
+        ) == 0
+        {
+            return out;
+        }
+        for p in std::slice::from_raw_parts(buf.as_ptr() as *const PRINTER_INFO_2W, count as usize) {
+            let name = text(p.pPrinterName);
+            let port = text(p.pPortName).to_lowercase();
+            let low = name.to_lowercase();
+            if port.is_empty()
+                || ["portprompt:", "nul:", "shrfax:", "file:", "xpsport:"].iter().any(|v| port.starts_with(v))
+                || ["pdf", "xps", "onenote", "fax", "факс"].iter().any(|v| low.contains(v))
+            {
+                continue;
+            }
+            out.push(json!({ "name": name, "st": p.Status, "jobs": p.cJobs }));
+        }
+    }
+    out
 }
 
 /// The network card through which this computer reaches the panel.

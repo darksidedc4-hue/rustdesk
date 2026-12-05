@@ -285,13 +285,9 @@ pub fn core_main() -> Option<CoreMainAction> {
                         }
                     },
                 };
-                Toast::new(Toast::POWERSHELL_APP_ID)
-                    .title("ОРКЗ Desk")
-                    .text1(&translate(text))
-                    .sound(Some(Sound::Default))
-                    .duration(Duration::Short)
-                    .show()
-                    .ok();
+                // rkz: no Windows notification: the panel updates the computers by itself and people
+                // need not know (owner 05.12); the journal keeps it
+                log::info!("rkz: update: {}", text);
                 return None;
             } else if args[0] == "--after-install" {
                 if let Err(err) = platform::run_after_install() {
