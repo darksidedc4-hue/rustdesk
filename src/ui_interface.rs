@@ -234,6 +234,11 @@ pub fn is_option_fixed(key: &str) -> bool {
 
 #[inline]
 pub fn get_local_option(key: String) -> String {
+    // rkz: the screens ask which of the two servers the program works with right now (crate::rkz::rkz_host)
+    #[cfg(windows)]
+    if key == "rkz-server" {
+        return crate::rkz::rkz_host().to_owned();
+    }
     let value = crate::get_local_option(&key);
     if key.starts_with(RKZ_SAVED_ENTER) && !value.is_empty() {
         return hbb_common::password_security::decrypt_str_or_original(&value, "00").0;

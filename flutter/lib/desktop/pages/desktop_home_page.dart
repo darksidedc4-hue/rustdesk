@@ -527,21 +527,73 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   }
 
   // rkz: a request is asked about first and can be taken back (the owner, 30.11: one stray click
-  // called the IT staff)
-  void _rkzConfirmHelp() {
-    gFFI.dialogManager.show((setState, close, context) => CustomAlertDialog(
-          title: const Text('Позвать ИТ-отдел?'),
-          content: const Text(
-              'Специалист увидит заявку с этого компьютера и подключится к нему.'),
-          actions: [
-            dialogButton('Отмена', onPressed: close, isOutline: true),
-            dialogButton('Позвать', onPressed: () {
-              close();
-              _rkzAskHelp();
-            }),
+  // called the IT staff). The person can call one specialist or everyone (the owner, 04.12): the
+  // panel lists those who see this computer, and only the chosen one gets the notification.
+  Future<List<Map<String, dynamic>>> _rkzHelpPeople() async {
+    try {
+      final id = await bind.mainGetMyId();
+      final client = HttpClient()
+        ..connectionTimeout = const Duration(seconds: 3);
+      final req = await client.getUrl(Uri.parse(
+          '${kRkzPanelUrl}api/help/people?id=${Uri.encodeQueryComponent(id)}'));
+      final resp = await req.close().timeout(const Duration(seconds: 4));
+      final text = await resp.transform(utf8.decoder).join();
+      client.close();
+      if (resp.statusCode != 200) return [];
+      final people = (jsonDecode(text) as Map)['people'] as List? ?? [];
+      return [
+        for (final p in people)
+          if (p is Map && p['id'] is int)
+            {'id': p['id'] as int, 'name': '${p['name'] ?? ''}'}
+      ];
+    } catch (_) {
+      // no panel: the request still goes to everyone
+      return [];
+    }
+  }
+
+  Future<void> _rkzConfirmHelp() async {
+    final people = await _rkzHelpPeople();
+    var to = 0; // 0: everyone who sees this computer
+    gFFI.dialogManager.show((setState, close, context) {
+      Widget option(int id, String name) => RadioListTile<int>(
+            value: id,
+            groupValue: to,
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            visualDensity: VisualDensity.compact,
+            title: Text(name),
+            onChanged: (v) => setState(() => to = v ?? 0),
+          );
+      return CustomAlertDialog(
+        title: const Text('Позвать ИТ-отдел?'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+                'Специалист увидит заявку с этого компьютера и подключится к нему.'),
+            if (people.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              const Text('Кому отправить',
+                  style: TextStyle(fontWeight: FontWeight.w600)),
+              option(0, 'Всем'),
+              for (final p in people) option(p['id'] as int, p['name'] as String),
+            ],
           ],
-          onCancel: close,
-        ));
+        ),
+        actions: [
+          dialogButton('Отмена', onPressed: close, isOutline: true),
+          dialogButton('Позвать', onPressed: () {
+            close();
+            final name = people
+                .firstWhere((p) => p['id'] == to, orElse: () => {})['name'];
+            _rkzAskHelp(to, name is String ? name : '');
+          }),
+        ],
+        onCancel: close,
+      );
+    });
   }
 
   Future<bool> _rkzHelpPost(Map<String, dynamic> more) async {
@@ -564,11 +616,14 @@ class _DesktopHomePageState extends State<DesktopHomePage>
 
   var _rkzHelpSerial = 0;
 
-  Future<void> _rkzAskHelp() async {
+  Future<void> _rkzAskHelp(int to, String toName) async {
     _rkzHelpState.value = 'sending';
-    _rkzHelpState.value = await _rkzHelpPost({}) ? 'sent' : 'error';
+    _rkzHelpState.value =
+        await _rkzHelpPost(to > 0 ? {'to': to} : {}) ? 'sent' : 'error';
     if (_rkzHelpState.value == 'sent') {
-      showToast('Заявка отправлена: специалист подключится');
+      showToast(toName.isNotEmpty
+          ? 'Заявка отправлена: $toName'
+          : 'Заявка отправлена: специалист подключится');
       // the panel takes a new request from this computer after ten minutes
       final serial = ++_rkzHelpSerial;
       Future.delayed(const Duration(minutes: 10), () {

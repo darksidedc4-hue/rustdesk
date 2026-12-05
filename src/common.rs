@@ -1057,12 +1057,18 @@ pub fn is_modifier(evt: &KeyEvent) -> bool {
     }
 }
 
-// rkz: updates are published on the company server and installed by the service on its own.
-pub(crate) const RKZ_UPDATE_BASE: &str = "http://192.168.30.205:21200/upd/";
+// rkz: updates are published on the company server and installed by the service on its own. The
+// server is the one the program works with right now (main or backup, crate::rkz::rkz_host): the
+// backup keeps the same signed releases.
+pub(crate) fn rkz_update_base() -> String {
+    format!("http://{}:21200/upd/", crate::rkz::rkz_host())
+}
 // rkz: the panel can change this computer's permanent password. The service asks the panel once a
 // minute; the answer carries a password only when a new one was assigned there. The computer proves
 // itself with the machine id it also reports to the address-book server.
-pub(crate) const RKZ_PANEL_URL: &str = "http://192.168.30.205:21200/";
+pub(crate) fn rkz_panel_url() -> String {
+    format!("http://{}:21200/", crate::rkz::rkz_host())
+}
 
 pub fn rkz_agent_start() {
     #[cfg(windows)]
@@ -1070,7 +1076,7 @@ pub fn rkz_agent_start() {
 }
 
 // rkz: our own release line. VERSION stays the upstream one, peers use it to decide what the other side supports.
-pub(crate) const RKZ_RELEASE: &str = "1.9.62";
+pub(crate) const RKZ_RELEASE: &str = "1.9.64";
 
 pub fn check_software_update() {
     // rkz: no "new version" card in the window, the service updates silently.
@@ -1200,7 +1206,7 @@ pub async fn do_check_software_update() -> hbb_common::ResultType<()> {
         hbb_common::version_check_request(hbb_common::VER_TYPE_RUSTDESK_CLIENT.to_string());
     // rkz: tell the panel which release this computer runs and which computer it is.
     request.typ = format!("rkz {} {}", RKZ_RELEASE, Config::get_id());
-    let url = format!("{}latest", RKZ_UPDATE_BASE);
+    let url = format!("{}latest", rkz_update_base());
     let proxy_conf = Config::get_socks();
     let tls_url = get_url_for_tls(&url, &proxy_conf);
     let tls_type = get_cached_tls_type(tls_url);

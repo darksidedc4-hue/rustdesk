@@ -106,7 +106,7 @@ pub(super) fn verified_update_artifact_from_release_page_url(
 ) -> ResultType<VerifiedUpdateArtifact> {
     let release_id = release_id_from_update_url(update_url)?;
     let display_version = display_version_from_release_id(&release_id)?;
-    let expected_artifact_url_prefix = format!("{}{release_id}/", crate::common::RKZ_UPDATE_BASE);
+    let expected_artifact_url_prefix = format!("{}{release_id}/", crate::common::rkz_update_base());
     let metadata_url = format!("{expected_artifact_url_prefix}rustdesk-update.json");
     let signature_url = format!("{metadata_url}.sig");
     let metadata_bytes = fetch_update_sidecar_bytes(&metadata_url)?;
@@ -155,7 +155,8 @@ fn read_limited_response_bytes<R: Read>(
 
 pub fn get_update_download_file_from_url(url: &str) -> Option<PathBuf> {
     // rkz: the only accepted location is <company server>/upd/<release>/<file>.
-    let rest = url.strip_prefix(crate::common::RKZ_UPDATE_BASE)?;
+    let base = crate::common::rkz_update_base();
+    let rest = url.strip_prefix(base.as_str())?;
     let (tag, filename) = rest.split_once('/')?;
     if tag.is_empty()
         || tag.contains(['?', '#', '%', ':', '\\'])

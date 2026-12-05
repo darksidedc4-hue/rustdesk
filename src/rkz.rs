@@ -14,7 +14,7 @@
 //! in a part of the answer signed with the update key, and the signature covers a random number
 //! from the request: nobody on the network can answer instead of the panel or replay an old answer.
 
-use crate::common::{encode64, post_request, RKZ_PANEL_URL, RKZ_RELEASE};
+use crate::common::{encode64, post_request, rkz_panel_url, RKZ_RELEASE};
 use hbb_common::{
     base64::{engine::general_purpose::STANDARD, Engine as _},
     config::Config,
@@ -61,7 +61,7 @@ fn open_signed(answer: &Value, nonce: &str) -> Option<Value> {
 }
 
 async fn ask(path: &str, body: Value) -> ResultType<Value> {
-    let text = post_request(format!("{}{}", RKZ_PANEL_URL, path), body.to_string(), "").await?;
+    let text = post_request(format!("{}{}", rkz_panel_url(), path), body.to_string(), "").await?;
     Ok(serde_json::from_str(&text)?)
 }
 
@@ -825,7 +825,8 @@ fn sys_info() -> Value {
 
 /// The network card through which this computer reaches the panel.
 fn panel_mac() -> String {
-    let host = RKZ_PANEL_URL
+    let url = rkz_panel_url();
+    let host = url
         .trim_start_matches("http://")
         .split('/')
         .next()
@@ -938,7 +939,7 @@ fn file_action(arg: &Value, install: bool) -> Result<String, String> {
 /// Takes the file from the panel and keeps it only when size and checksum are the ones named in
 /// the signed action.
 fn download(fid: &str, to: &Path, size: u64, sha: &str) -> Result<(), String> {
-    let url = format!("{}api/agent/file", RKZ_PANEL_URL);
+    let url = format!("{}api/agent/file", rkz_panel_url());
     let (id, uuid) = me();
     let resp = crate::hbbs_http::create_http_client_with_url(&url)
         .post(&url)
@@ -1350,7 +1351,7 @@ pub fn session_end(peer: String, end: Option<(String, String, bool)>, transport:
         // under the administrator's account, or, without one, as this computer
         let token = hbb_common::config::LocalConfig::get_option("access_token");
         let res = if !token.is_empty() {
-            let url = format!("{}api/client/session_end", RKZ_PANEL_URL);
+            let url = format!("{}api/client/session_end", rkz_panel_url());
             crate::hbbs_http::create_http_client_with_url(&url)
                 .post(&url)
                 .header("Authorization", format!("Bearer {}", token))
@@ -1415,7 +1416,7 @@ pub fn help_watch() {
 }
 
 fn help_list(token: &str) -> ResultType<Vec<Value>> {
-    let url = format!("{}api/client/help", RKZ_PANEL_URL);
+    let url = format!("{}api/client/help", rkz_panel_url());
     let resp = crate::hbbs_http::create_http_client_with_url(&url)
         .get(&url)
         .header("Authorization", format!("Bearer {}", token))
@@ -1556,4 +1557,78 @@ pub async fn selftest(args: &[String]) {
         }
     }
     let _ = std::fs::write(std::env::temp_dir().join("rkz-selftest.txt"), out);
+}
+
+// rkz: two remote-access servers. The Ozernaya one is the main server; the city one (on the portal server) is
+// a backup with the same key and the same panel data. When the network of the Ozernaya server went down,
+// nobody could connect anywhere (04.12.2026). Every process of the program checks the main server by itself
+// (the service registers this computer, the main window connects out, the tray shows the help requests):
+// the main server silent for about a minute -> the backup, the main server alive again for about a minute ->
+// back to it. Both answering is the normal case, and then everybody stays on the main server, so computers
+// do not end up split between two servers and unable to find each other.
+pub const RKZ_PRIMARY: &str = "192.168.30.205";
+pub const RKZ_BACKUP: &str = "192.168.10.207";
+const RKZ_PROBE_EVERY: Duration = Duration::from_secs(20);
+const RKZ_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+const RKZ_FAILS_TO_LEAVE: u32 = 3;
+const RKZ_OKS_TO_RETURN: u32 = 3;
+static RKZ_ON_BACKUP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static RKZ_FAILOVER: std::sync::Once = std::sync::Once::new();
+
+/// The server the program works with right now.
+pub fn rkz_host() -> &'static str {
+    if RKZ_ON_BACKUP.load(std::sync::atomic::Ordering::SeqCst) {
+        RKZ_BACKUP
+    } else {
+        RKZ_PRIMARY
+    }
+}
+
+/// The ID server of `host` answers.
+fn rkz_alive(host: &str) -> bool {
+    match format!("{host}:{}", hbb_common::config::RENDEZVOUS_PORT).parse::<std::net::SocketAddr>() {
+        Ok(addr) => std::net::TcpStream::connect_timeout(&addr, RKZ_PROBE_TIMEOUT).is_ok(),
+        Err(_) => false,
+    }
+}
+
+fn rkz_switch(backup: bool) {
+    if RKZ_ON_BACKUP.swap(backup, std::sync::atomic::Ordering::SeqCst) == backup {
+        return;
+    }
+    *hbb_common::config::EXE_RENDEZVOUS_SERVER.write().unwrap() = rkz_host().to_owned();
+    log::info!("rkz: remote-access server is now {}", rkz_host());
+    // the service registers this computer anew on the other server; in other processes this only sets a flag
+    crate::rendezvous_mediator::RendezvousMediator::restart();
+}
+
+/// Choose the server at start and keep checking it. Called once per process, before anything connects.
+pub fn rkz_failover_start() {
+    RKZ_FAILOVER.call_once(|| {
+        if !rkz_alive(RKZ_PRIMARY) && rkz_alive(RKZ_BACKUP) {
+            RKZ_ON_BACKUP.store(true, std::sync::atomic::Ordering::SeqCst);
+            log::info!("rkz: main server silent at start, working with the backup {}", RKZ_BACKUP);
+        }
+        std::thread::spawn(|| {
+            let (mut fails, mut oks) = (0u32, 0u32);
+            loop {
+                std::thread::sleep(RKZ_PROBE_EVERY);
+                let up = rkz_alive(RKZ_PRIMARY);
+                if RKZ_ON_BACKUP.load(std::sync::atomic::Ordering::SeqCst) {
+                    oks = if up { oks + 1 } else { 0 };
+                    if oks >= RKZ_OKS_TO_RETURN {
+                        rkz_switch(false);
+                        oks = 0;
+                    }
+                } else {
+                    fails = if up { 0 } else { fails + 1 };
+                    // leaving makes sense only when the backup itself answers
+                    if fails >= RKZ_FAILS_TO_LEAVE && rkz_alive(RKZ_BACKUP) {
+                        rkz_switch(true);
+                        fails = 0;
+                    }
+                }
+            }
+        });
+    });
 }

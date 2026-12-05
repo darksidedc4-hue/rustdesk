@@ -250,10 +250,14 @@ class ColorThemeExtension extends ThemeExtension<ColorThemeExtension> {
 
 // rkz: the name on screen and the address of our panel (help requests go there).
 const String kRkzAppName = 'ОРКЗ Desk';
-const String kRkzPanelUrl = 'http://192.168.30.205:21200/';
+// rkz: the panel of the server the program works with right now: main or backup (src/rkz.rs rkz_host)
+String get kRkzPanelUrl {
+  final host = bind.mainGetLocalOption(key: 'rkz-server');
+  return 'http://${host.isEmpty ? '192.168.30.205' : host}:21200/';
+}
 
 // rkz: number of our own release, shown next to the upstream version.
-const String kRkzRelease = '1.9.62';
+const String kRkzRelease = '1.9.64';
 
 class MyTheme {
   MyTheme._();

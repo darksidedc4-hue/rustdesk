@@ -2284,13 +2284,15 @@ pub fn prepare_custom_client_update() -> ResultType<bool> {
 }
 
 pub fn get_license_from_exe_name() -> ResultType<CustomServer> {
-    // rkz: the company server is baked in, the exe name is not consulted.
+    // rkz: the company server is baked in, the exe name is not consulted. Of the two servers (main and
+    // backup, the same key) it is the one the program works with right now.
     let _ = PORTABLE_APPNAME_RUNTIME_ENV_KEY;
     let _ = get_custom_server_from_string;
+    let host = crate::rkz::rkz_host();
     Ok(CustomServer {
-        host: "192.168.30.205".to_owned(),
+        host: host.to_owned(),
         key: "p+RdW2WTl3mIcWLbNavjZK7HGM3VGlhedLHmoaN5NX8=".to_owned(),
-        api: "http://192.168.30.205:21114".to_owned(),
+        api: format!("http://{host}:21114"),
         relay: "".to_owned(),
     })
 }
@@ -2324,6 +2326,7 @@ pub fn is_win_10_or_greater() -> bool {
 }
 
 pub fn bootstrap() -> bool {
+    crate::rkz::rkz_failover_start();
     if let Ok(lic) = get_license_from_exe_name() {
         *config::EXE_RENDEZVOUS_SERVER.write().unwrap() = lic.host.clone();
     }
