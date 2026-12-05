@@ -257,7 +257,7 @@ String get kRkzPanelUrl {
 }
 
 // rkz: number of our own release, shown next to the upstream version.
-const String kRkzRelease = '1.9.66';
+const String kRkzRelease = '1.9.67';
 
 class MyTheme {
   MyTheme._();
@@ -856,6 +856,9 @@ class OverlayDialogManager {
     mobileActionsOverlayVisible.value =
         bind.getLocalFlutterOption(k: kOptionShowMobileAction) != 'N';
   }
+
+  // rkz: the overlay of this session window, for the floating window of commands (rkz_panel.dart)
+  OverlayState? get rkzOverlay => _overlayKeyState.state;
 
   void setOverlayState(OverlayKeyState overlayKeyState) {
     _overlayKeyState = overlayKeyState;

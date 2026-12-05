@@ -355,10 +355,22 @@ String _rkzCleanOut(String out) {
   return t.isEmpty ? 'Готово.' : t;
 }
 
-/// The window of ready commands for the computer of the open session. The list is kept in the
-/// panel (section «Команды»), the service on that computer runs the chosen command and the result
-/// is shown here.
+/// Open floating windows of commands: session -> its overlay entry.
+final _rkzCommandPanels = <String, OverlayEntry>{};
+
+/// The window of ready commands for the computer of the open session (the owner, 06.12: a floating
+/// window at the side, not a dialog, so that the work on that computer goes on). The button on the
+/// session toolbar opens and closes it. The list is kept in the panel (section «Команды»), the
+/// service on that computer runs the chosen command and the result is shown here.
 Future<void> rkzCommandsDialog(String id, OverlayDialogManager dm) async {
+  // a window closed together with its session is no longer mounted: then a new one opens
+  final open = _rkzCommandPanels.remove(id);
+  if (open != null && open.mounted) {
+    open.remove();
+    return;
+  }
+  final overlay = dm.rkzOverlay;
+  if (overlay == null) return;
   final got = await rkzPanel('api/client/commands');
   if (got is! List) {
     showToast('Команды: панель не ответила');
@@ -369,153 +381,263 @@ Future<void> rkzCommandsDialog(String id, OverlayDialogManager dm) async {
     showToast('Команд в панели пока нет');
     return;
   }
-  final groups = <String, List<Map>>{};
-  for (final c in cmds) {
-    groups.putIfAbsent('${c['grp'] ?? ''}', () => []).add(c);
+  if (_rkzCommandPanels.containsKey(id)) return;
+  late OverlayEntry entry;
+  entry = OverlayEntry(
+      builder: (context) => _RkzCommandsPanel(
+          id: id,
+          cmds: cmds,
+          onClose: () {
+            if (_rkzCommandPanels[id] == entry) _rkzCommandPanels.remove(id);
+            if (entry.mounted) entry.remove();
+          }));
+  _rkzCommandPanels[id] = entry;
+  overlay.insert(entry);
+}
+
+class _RkzCommandsPanel extends StatefulWidget {
+  final String id;
+  final List<Map> cmds;
+  final VoidCallback onClose;
+  const _RkzCommandsPanel(
+      {required this.id, required this.cmds, required this.onClose});
+
+  @override
+  State<_RkzCommandsPanel> createState() => _RkzCommandsPanelState();
+}
+
+class _RkzCommandsPanelState extends State<_RkzCommandsPanel> {
+  static const double _width = 400;
+  Offset? _pos;
+  bool _folded = false;
+  String _running = '';
+  String _outTitle = '';
+  String _out = '';
+  bool _bad = false;
+
+  void _upd(VoidCallback f) {
+    if (mounted) setState(f);
   }
-  var running = '';
-  var outTitle = '';
-  var out = '';
-  var bad = false;
-  var open = true;
-  dm.show((setState, close, context) {
-    final dim = Theme.of(context).textTheme.titleLarge?.color?.withOpacity(0.6);
-    void upd(VoidCallback f) {
-      if (open) setState(f);
-    }
 
-    void shut() {
-      open = false;
-      close();
-    }
-
-    Future<void> run(Map c) async {
-      if (running.isNotEmpty) return;
-      upd(() {
-        running = '${c['id']}';
-        outTitle = '${c['title']}';
-        out = 'Отправлено, жду компьютер…';
-        bad = false;
+  Future<void> _run(Map c) async {
+    if (_running.isNotEmpty) return;
+    _upd(() {
+      _running = '${c['id']}';
+      _outTitle = '${c['title']}';
+      _out = 'Отправлено, жду компьютер…';
+      _bad = false;
+    });
+    final r = await rkzPanel('api/client/command',
+        body: {'peer': widget.id.replaceAll(' ', ''), 'cmd': c['id']});
+    if (r is! Map || r['ok'] != true) {
+      _upd(() {
+        _running = '';
+        _bad = true;
+        _out = r is Map && r['error'] != null
+            ? '${r['error']}'
+            : 'Панель не приняла команду';
       });
-      final r = await rkzPanel('api/client/command',
-          body: {'peer': id.replaceAll(' ', ''), 'cmd': c['id']});
-      if (r is! Map || r['ok'] != true) {
-        upd(() {
-          running = '';
-          bad = true;
-          out = r is Map && r['error'] != null
-              ? '${r['error']}'
-              : 'Панель не приняла команду';
+      return;
+    }
+    final limit = (c['limit'] is int ? c['limit'] as int : 120) + 60;
+    final until = DateTime.now().add(Duration(seconds: limit));
+    while (mounted && DateTime.now().isBefore(until)) {
+      await Future.delayed(const Duration(seconds: 3));
+      final st =
+          await rkzPanel('api/client/action/state', body: {'id': r['id']});
+      if (st is! Map) continue;
+      if (st['state'] == 'done' || st['state'] == 'fail') {
+        _upd(() {
+          _running = '';
+          _bad = st['state'] == 'fail';
+          _out = _rkzCleanOut('${st['result'] ?? ''}');
         });
         return;
       }
-      final limit = (c['limit'] is int ? c['limit'] as int : 120) + 60;
-      final until = DateTime.now().add(Duration(seconds: limit));
-      while (open && DateTime.now().isBefore(until)) {
-        await Future.delayed(const Duration(seconds: 3));
-        final st =
-            await rkzPanel('api/client/action/state', body: {'id': r['id']});
-        if (st is! Map) continue;
-        if (st['state'] == 'done' || st['state'] == 'fail') {
-          upd(() {
-            running = '';
-            bad = st['state'] == 'fail';
-            out = _rkzCleanOut('${st['result'] ?? ''}');
-          });
-          return;
-        }
-        if (st['state'] == 'sent' && out != 'Выполняется…') {
-          upd(() => out = 'Выполняется…');
-        }
+      if (st['state'] == 'sent' && _out != 'Выполняется…') {
+        _upd(() => _out = 'Выполняется…');
       }
-      upd(() {
-        running = '';
-        bad = true;
-        out = 'Компьютер не ответил вовремя. Итог появится в панели, '
-            'в разделе «Действия».';
-      });
+    }
+    _upd(() {
+      _running = '';
+      _bad = true;
+      _out = 'Компьютер не ответил вовремя. Итог появится в панели, '
+          'в разделе «Действия».';
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final screen = MediaQuery.of(context).size;
+    final theme = Theme.of(context);
+    final dim = theme.textTheme.titleLarge?.color?.withOpacity(0.6);
+    final line = (dim ?? Colors.grey).withOpacity(0.25);
+    // at first at the right edge, below the session toolbar
+    var pos = _pos ?? Offset(screen.width - _width - 16, 64);
+    final height = (screen.height - 80).clamp(160.0, 640.0);
+    pos = Offset(pos.dx.clamp(0.0, (screen.width - _width).clamp(0.0, double.infinity)),
+        pos.dy.clamp(0.0, (screen.height - 48).clamp(0.0, double.infinity)));
+
+    final groups = <String, List<Map>>{};
+    for (final c in widget.cmds) {
+      groups.putIfAbsent('${c['grp'] ?? ''}', () => []).add(c);
     }
 
-    return CustomAlertDialog(
-      title: const Text('Команды'),
-      content: SizedBox(
-        width: 680,
-        height: 560,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              flex: 3,
-              child: ListView(children: [
-                for (final g in groups.entries) ...[
-                  Padding(
-                    padding: const EdgeInsets.only(top: 10, bottom: 4),
-                    child: Text(g.key.isEmpty ? 'Прочее' : g.key,
-                        style: TextStyle(
-                            fontSize: 12,
-                            color: dim,
-                            fontWeight: FontWeight.w700)),
+    final head = GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onPanUpdate: (d) => setState(() => _pos = pos + d.delta),
+      onDoubleTap: () => setState(() => _folded = !_folded),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.move,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 10, 6, 10),
+          child: Row(children: [
+            const Expanded(
+                child: Text('Команды',
+                    style:
+                        TextStyle(fontSize: 15, fontWeight: FontWeight.w700))),
+            if (_running.isNotEmpty && _folded)
+              Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: Text('выполняется…',
+                      style: TextStyle(fontSize: 12, color: dim))),
+            IconButton(
+                tooltip: _folded ? 'Развернуть' : 'Свернуть',
+                iconSize: 18,
+                visualDensity: VisualDensity.compact,
+                onPressed: () => setState(() => _folded = !_folded),
+                icon: Icon(_folded ? Icons.unfold_more : Icons.unfold_less)),
+            IconButton(
+                tooltip: 'Закрыть',
+                iconSize: 18,
+                visualDensity: VisualDensity.compact,
+                onPressed: widget.onClose,
+                icon: const Icon(Icons.close)),
+          ]),
+        ),
+      ),
+    );
+
+    final list = ListView(
+      padding: const EdgeInsets.fromLTRB(14, 0, 10, 8),
+      children: [
+        for (final g in groups.entries) ...[
+          Padding(
+            padding: const EdgeInsets.only(top: 10, bottom: 2),
+            child: Text(g.key.isEmpty ? 'Прочее' : g.key,
+                style: TextStyle(
+                    fontSize: 12, color: dim, fontWeight: FontWeight.w700)),
+          ),
+          for (final c in g.value)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Row(children: [
+                Expanded(
+                  child: Tooltip(
+                    message: '${c['note'] ?? ''}',
+                    waitDuration: const Duration(milliseconds: 700),
+                    child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('${c['title']}',
+                              style: const TextStyle(
+                                  fontSize: 13, fontWeight: FontWeight.w600)),
+                          if ('${c['note'] ?? ''}'.isNotEmpty)
+                            Text('${c['note']}',
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 11.5, color: dim)),
+                        ]),
                   ),
-                  for (final c in g.value)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 4),
-                      child: Row(children: [
-                        Expanded(
-                          child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text('${c['title']}',
-                                    style: const TextStyle(
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w600)),
-                                if ('${c['note'] ?? ''}'.isNotEmpty)
-                                  Text('${c['note']}',
-                                      style:
-                                          TextStyle(fontSize: 12, color: dim)),
-                              ]),
-                        ),
-                        const SizedBox(width: 12),
-                        dialogButton(
-                            running == '${c['id']}' ? 'Идёт…' : 'Выполнить',
-                            onPressed: running.isEmpty ? () => run(c) : null,
-                            isOutline: true),
-                      ]),
-                    ),
-                ],
+                ),
+                const SizedBox(width: 8),
+                SizedBox(
+                  height: 28,
+                  child: OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        textStyle: const TextStyle(fontSize: 12)),
+                    onPressed: _running.isEmpty ? () => _run(c) : null,
+                    child: Text(
+                        _running == '${c['id']}' ? 'Идёт…' : 'Выполнить'),
+                  ),
+                ),
               ]),
             ),
-            if (outTitle.isNotEmpty) ...[
-              const Divider(height: 18),
-              Text(outTitle,
-                  style: const TextStyle(
-                      fontSize: 13, fontWeight: FontWeight.w600)),
-              const SizedBox(height: 6),
-              Expanded(
-                flex: 2,
-                child: Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                      border: Border.all(
-                          color: (dim ?? Colors.grey).withOpacity(0.3)),
-                      borderRadius: BorderRadius.circular(6)),
+        ],
+      ],
+    );
+
+    final result = _outTitle.isEmpty
+        ? null
+        : Container(
+            constraints: BoxConstraints(maxHeight: height * 0.45),
+            decoration:
+                BoxDecoration(border: Border(top: BorderSide(color: line))),
+            padding: const EdgeInsets.fromLTRB(14, 8, 8, 10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(children: [
+                  Expanded(
+                      child: Text(_outTitle,
+                          style: const TextStyle(
+                              fontSize: 13, fontWeight: FontWeight.w600))),
+                  if (_running.isEmpty)
+                    IconButton(
+                        tooltip: 'Скрыть итог',
+                        iconSize: 16,
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => setState(() => _outTitle = ''),
+                        icon: const Icon(Icons.close)),
+                ]),
+                const SizedBox(height: 4),
+                Flexible(
                   child: SingleChildScrollView(
-                    child: SelectableText(out,
+                    child: SelectableText(_out,
                         style: TextStyle(
                             fontSize: 12,
                             fontFamily: 'Consolas',
-                            color: bad ? const Color(0xFFC0392B) : null)),
+                            color: _bad ? const Color(0xFFC0392B) : null)),
                   ),
                 ),
+              ],
+            ),
+          );
+
+    // ExcludeFocus: the keyboard stays with the remote screen, the window only takes clicks
+    return Positioned(
+      left: pos.dx,
+      top: pos.dy,
+      child: ExcludeFocus(
+        child: MouseRegion(
+          cursor: SystemMouseCursors.basic,
+          child: Material(
+            elevation: 12,
+            color: theme.dialogBackgroundColor,
+            borderRadius: BorderRadius.circular(12),
+            clipBehavior: Clip.antiAlias,
+            child: SizedBox(
+              width: _width,
+              height: _folded ? null : height,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  head,
+                  if (!_folded) ...[
+                    Divider(height: 1, color: line),
+                    Expanded(child: list),
+                    if (result != null) result,
+                  ],
+                ],
               ),
-            ],
-          ],
+            ),
+          ),
         ),
       ),
-      actions: [dialogButton('Закрыть', onPressed: shut)],
-      onCancel: shut,
     );
-  });
+  }
 }
 
 // ---------------------------------------------------------------- what the panel knows about each computer
