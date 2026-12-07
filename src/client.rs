@@ -2761,6 +2761,8 @@ pub struct VideoHandler {
     _display: usize, // useful for debug
     fail_counter: usize,
     first_frame: bool,
+    stretch_tmp: Vec<u8>, // rkz: the second buffer of ImageRgb::stretch
+    stretch: (usize, usize), // rkz: the size the last picture was to be stretched to, 0 = as sent
 }
 
 impl VideoHandler {
@@ -2793,6 +2795,8 @@ impl VideoHandler {
             _display,
             fail_counter: 0,
             first_frame: true,
+            stretch_tmp: Vec::new(),
+            stretch: (0, 0),
         }
     }
 
@@ -2807,6 +2811,13 @@ impl VideoHandler {
         let format = CodecFormat::from(&vf);
         if format != self.decoder.format() {
             self.reset(Some(format));
+        }
+        let stretch = (vf.rkz_width as usize, vf.rkz_height as usize);
+        // rkz: the other side started or stopped reducing the picture: a new decoder for the new
+        // size, as at a change of the resolution of the screen
+        if stretch != self.stretch {
+            self.stretch = stretch;
+            self.reset(None);
         }
         match &vf.union {
             Some(frame) => {
@@ -2843,6 +2854,18 @@ impl VideoHandler {
                         };
                         r.write_frame(frame, w, h).ok();
                     });
+                }
+                // rkz: the other side reduced the picture for a weak line: everything further
+                // (the window, the pointer) counts in the size of its screen
+                if *pixelbuffer
+                    && res.as_ref().is_ok_and(|x| *x)
+                    && (1..=16384).contains(&stretch.0)
+                    && (1..=16384).contains(&stretch.1)
+                    && (self.rgb.w, self.rgb.h) != stretch
+                {
+                    if let Err(e) = self.rgb.stretch(stretch.0, stretch.1, &mut self.stretch_tmp) {
+                        log::error!("rkz: stretch of the picture failed: {e}");
+                    }
                 }
                 res
             }
@@ -3562,6 +3585,8 @@ impl LoginConfigHandler {
         }
         // rkz: always asked for; whether the view follows is decided on the screen (the "auto" view)
         msg.rkz_focus = BoolOption::Yes.into();
+        // rkz: this side stretches a picture the other side reduced for a weak line
+        msg.rkz_half_scale = BoolOption::Yes.into();
         if !view_only && self.get_toggle_option("lock-after-session-end") {
             msg.lock_after_session_end = BoolOption::Yes.into();
         }

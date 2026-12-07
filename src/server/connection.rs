@@ -5013,6 +5013,15 @@ impl Connection {
                 }
             }
         }
+        // rkz: this viewer can show a picture sent at half size (weak line, large screen)
+        if let Ok(q) = o.rkz_half_scale.enum_value() {
+            if q != BoolOption::NotSet {
+                video_service::VIDEO_QOS
+                    .lock()
+                    .unwrap()
+                    .user_half_scale(self.inner.id(), q == BoolOption::Yes);
+            }
+        }
         if let Ok(q) = o.rkz_focus.enum_value() {
             if q != BoolOption::NotSet {
                 self.rkz_focus = q == BoolOption::Yes;

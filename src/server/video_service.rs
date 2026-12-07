@@ -658,6 +658,12 @@ fn run(vs: VideoService) -> ResultType<()> {
     );
     let client_record = video_qos.record();
     drop(video_qos);
+    // rkz: the size the picture is reduced to before encoding, when the line could not carry the
+    // full one
+    let scale = half_scale_size(&c, vs.source);
+    if let Some(size) = scale {
+        log::info!("rkz: weak line, {}x{} is sent as {}x{}", c.width, c.height, size.0, size.1);
+    }
     let (mut encoder, encoder_cfg, codec_format, use_i444, recorder) = match setup_encoder(
         &c,
         sp.name(),
@@ -667,6 +673,7 @@ fn run(vs: VideoService) -> ResultType<()> {
         last_portable_service_running,
         vs.source,
         display_idx,
+        scale,
     ) {
         Ok(result) => result,
         Err(err) => {
@@ -687,6 +694,7 @@ fn run(vs: VideoService) -> ResultType<()> {
                 last_portable_service_running,
                 vs.source,
                 display_idx,
+                scale,
             )?
         }
     };
@@ -725,14 +733,17 @@ fn run(vs: VideoService) -> ResultType<()> {
     let mut would_block_count = 0u32;
     let mut yuv = Vec::new();
     let mut mid_data = Vec::new();
+    #[cfg(windows)]
+    let mut scaled = Vec::new();
     let mut repeat_encode_counter = 0;
     let repeat_encode_max = 10;
     let mut encode_fail_counter = 0;
     let mut first_frame = true;
     // Set once the encoder emits its first packet; until then it may legitimately return nothing.
     let mut encoder_warmed_up = false;
-    let capture_width = c.width;
-    let capture_height = c.height;
+    // the size of the encoded picture, and for a reduced one the size the viewer stretches it to
+    let (capture_width, capture_height) = scale.unwrap_or((c.width, c.height));
+    let stretch = scale.map(|_| (c.width, c.height));
     let mut static_refresh = static_refresh::StaticRefresh::new(
         vs.source,
         codec_format,
@@ -743,6 +754,7 @@ fn run(vs: VideoService) -> ResultType<()> {
         capture_width,
         capture_height,
     );
+    static_refresh.stretch = stretch;
     let (mut second_instant, mut send_counter) = (Instant::now(), 0);
 
     while sp.ok() {
@@ -757,6 +769,10 @@ fn run(vs: VideoService) -> ResultType<()> {
             &mut second_instant,
             &sp.name(),
         )?;
+        if half_scale_size(&c, vs.source) != scale {
+            log::info!("switch due to half scale changed");
+            bail!("SWITCH");
+        }
         // On macOS, a refresh here would destroy a hardware encoder that has been fed a frame but
         // not yet produced its first packet, restarting the warm-up forever. Defer until it has;
         // one that never does is still switched away from by max_fail_times in handle_one_frame.
@@ -866,7 +882,17 @@ fn run(vs: VideoService) -> ResultType<()> {
                         }
                     }
 
-                    let frame = frame.to(encoder.yuvfmt(), &mut yuv, &mut mid_data)?;
+                    let frame = match scale {
+                        #[cfg(windows)]
+                        Some(size) => frame.to_scaled(
+                            encoder.yuvfmt(),
+                            &mut yuv,
+                            &mut mid_data,
+                            &mut scaled,
+                            size,
+                        )?,
+                        _ => frame.to(encoder.yuvfmt(), &mut yuv, &mut mid_data)?,
+                    };
                     static_refresh.on_frame(&frame);
                     let result = handle_one_frame(
                         display_idx,
@@ -880,6 +906,7 @@ fn run(vs: VideoService) -> ResultType<()> {
                         &mut encoder_warmed_up,
                         capture_width,
                         capture_height,
+                        stretch,
                     )?;
                     static_refresh.on_frame_encoded(&result);
                     frame_controller.set_send(now, result.send_conn_ids);
@@ -946,6 +973,7 @@ fn run(vs: VideoService) -> ResultType<()> {
                             &mut encoder_warmed_up,
                             capture_width,
                             capture_height,
+                            stretch,
                         )?
                         .send_conn_ids;
                         static_refresh.on_encoded(!send_conn_ids.is_empty());
@@ -1032,6 +1060,21 @@ fn run(vs: VideoService) -> ResultType<()> {
     Ok(())
 }
 
+// rkz: a screen larger than this is sent at half size when the line cannot carry it
+const HALF_SCALE_MIN_PIXELS: usize = 1920 * 1200;
+
+// rkz: half of a large screen, when the viewers' line could not carry the full picture
+// (VideoQoS::half_scale). Even numbers: encoders do not take odd sizes.
+fn half_scale_size(c: &CapturerInfo, source: VideoSource) -> Option<(usize, usize)> {
+    if !cfg!(windows) || !source.is_monitor() || c.width * c.height <= HALF_SCALE_MIN_PIXELS {
+        return None;
+    }
+    if !VIDEO_QOS.lock().unwrap().half_scale() {
+        return None;
+    }
+    Some(((c.width / 2) & !1, (c.height / 2) & !1))
+}
+
 struct Raii {
     display_idx: usize,
     name: String,
@@ -1073,6 +1116,7 @@ fn setup_encoder(
     last_portable_service_running: bool,
     source: VideoSource,
     display_idx: usize,
+    scale: Option<(usize, usize)>,
 ) -> ResultType<(
     Encoder,
     EncoderCfg,
@@ -1087,6 +1131,7 @@ fn setup_encoder(
         client_record || record_incoming,
         last_portable_service_running,
         source,
+        scale,
     );
     Encoder::set_fallback(&encoder_cfg);
     let codec_format = Encoder::negotiated_codec();
@@ -1103,10 +1148,19 @@ fn get_encoder_config(
     record: bool,
     _portable_service: bool,
     _source: VideoSource,
+    scale: Option<(usize, usize)>,
 ) -> EncoderCfg {
+    // rkz: a reduced picture is made in memory, the encoders that take the screen texture as it
+    // is cannot be used for it
+    let (width, height) = scale.unwrap_or((c.width, c.height));
     #[cfg(all(windows, feature = "vram"))]
-    if _portable_service || c.is_gdi() || _source == VideoSource::Camera {
-        log::info!("gdi:{}, portable:{}", c.is_gdi(), _portable_service);
+    if _portable_service || c.is_gdi() || _source == VideoSource::Camera || scale.is_some() {
+        log::info!(
+            "gdi:{}, portable:{}, scaled:{}",
+            c.is_gdi(),
+            _portable_service,
+            scale.is_some()
+        );
         VRamEncoder::set_not_use(_name, true);
     }
     #[cfg(feature = "vram")]
@@ -1117,7 +1171,9 @@ fn get_encoder_config(
     match negotiated_codec {
         CodecFormat::H264 | CodecFormat::H265 => {
             #[cfg(feature = "vram")]
-            if let Some(feature) = VRamEncoder::try_get(&c.device(), negotiated_codec) {
+            if let Some(feature) = VRamEncoder::try_get(&c.device(), negotiated_codec)
+                .filter(|_| scale.is_none())
+            {
                 return EncoderCfg::VRAM(VRamEncoderConfig {
                     device: c.device(),
                     width: c.width,
@@ -1132,23 +1188,23 @@ fn get_encoder_config(
                 return EncoderCfg::HWRAM(HwRamEncoderConfig {
                     name: hw.name,
                     mc_name: hw.mc_name,
-                    width: c.width,
-                    height: c.height,
+                    width,
+                    height,
                     quality,
                     keyframe_interval,
                 });
             }
             EncoderCfg::VPX(VpxEncoderConfig {
-                width: c.width as _,
-                height: c.height as _,
+                width: width as _,
+                height: height as _,
                 quality,
                 codec: VpxVideoCodecId::VP9,
                 keyframe_interval,
             })
         }
         format @ (CodecFormat::VP8 | CodecFormat::VP9) => EncoderCfg::VPX(VpxEncoderConfig {
-            width: c.width as _,
-            height: c.height as _,
+            width: width as _,
+            height: height as _,
             quality,
             codec: if format == CodecFormat::VP8 {
                 VpxVideoCodecId::VP8
@@ -1158,14 +1214,14 @@ fn get_encoder_config(
             keyframe_interval,
         }),
         CodecFormat::AV1 => EncoderCfg::AOM(AomEncoderConfig {
-            width: c.width as _,
-            height: c.height as _,
+            width: width as _,
+            height: height as _,
             quality,
             keyframe_interval,
         }),
         _ => EncoderCfg::VPX(VpxEncoderConfig {
-            width: c.width as _,
-            height: c.height as _,
+            width: width as _,
+            height: height as _,
             quality,
             codec: VpxVideoCodecId::VP9,
             keyframe_interval,
@@ -1287,6 +1343,7 @@ fn handle_one_frame(
     encoder_warmed_up: &mut bool,
     width: usize,
     height: usize,
+    stretch: Option<(usize, usize)>,
 ) -> ResultType<static_refresh::FrameEncodeResult> {
     sp.snapshot(|sps| {
         // so that new sub and old sub share the same encoder after switch
@@ -1306,6 +1363,10 @@ fn handle_one_frame(
             *encode_fail_counter = 0;
             *encoder_warmed_up = true;
             vf.display = display as _;
+            if let Some((w, h)) = stretch {
+                vf.rkz_width = w as _;
+                vf.rkz_height = h as _;
+            }
             let mut msg = Message::new();
             msg.set_video_frame(vf);
             recorder

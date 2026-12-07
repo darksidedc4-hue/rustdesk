@@ -234,3 +234,64 @@ pub fn convert(captured: &PixelBuffer, pixfmt: crate::Pixfmt, dst: &mut Vec<u8>)
     }
     Ok(())
 }
+
+// rkz: a picture of 4 bytes per pixel at another size. A large screen is reduced before encoding
+// when the line cannot carry the full picture, and stretched back where it is shown.
+pub fn scale_argb(
+    src: &[u8],
+    src_stride: usize,
+    src_width: usize,
+    src_height: usize,
+    dst: &mut Vec<u8>,
+    dst_stride: usize,
+    dst_width: usize,
+    dst_height: usize,
+) -> ResultType<()> {
+    if src_width == 0 || src_height == 0 || dst_width == 0 || dst_height == 0 {
+        bail!("scale: empty picture");
+    }
+    if src_stride < src_width * 4
+        || src.len() < src_stride * src_height
+        || dst_stride < dst_width * 4
+    {
+        bail!("scale: wrong size of the picture");
+    }
+    dst.resize(dst_stride * dst_height, 0);
+    call_yuv!(ARGBScale(
+        src.as_ptr(),
+        src_stride as _,
+        src_width as _,
+        src_height as _,
+        dst.as_mut_ptr(),
+        dst_stride as _,
+        dst_width as _,
+        dst_height as _,
+        FilterMode::kFilterBox,
+    ));
+    Ok(())
+}
+
+#[cfg(test)]
+mod rkz_scale_tests {
+    use super::*;
+
+    #[test]
+    fn half_and_back() {
+        let (w, h) = (8usize, 4usize);
+        let src = vec![200u8; w * h * 4];
+        let mut small = Vec::new();
+        scale_argb(&src, w * 4, w, h, &mut small, w / 2 * 4, w / 2, h / 2).unwrap();
+        assert_eq!(small.len(), (w / 2) * 4 * (h / 2));
+        assert!(small.iter().all(|b| *b == 200));
+        let mut rgb = crate::ImageRgb::new(crate::ImageFormat::ABGR, 1);
+        rgb.raw = small;
+        rgb.w = w / 2;
+        rgb.h = h / 2;
+        let mut tmp = Vec::new();
+        rgb.stretch(w, h, &mut tmp).unwrap();
+        assert_eq!((rgb.w, rgb.h, rgb.raw.len()), (w, h, w * h * 4));
+        // the filter of the stretch rounds within a couple of levels
+        let (min, max) = (rgb.raw.iter().min().unwrap(), rgb.raw.iter().max().unwrap());
+        assert!(*min >= 198 && *max <= 202, "stretched values: {}..{}", min, max);
+    }
+}

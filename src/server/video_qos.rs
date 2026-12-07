@@ -65,6 +65,8 @@ const ADJUST_RATIO_INTERVAL: usize = 3; // Adjust quality ratio every 3 seconds
 const DYNAMIC_SCREEN_THRESHOLD: usize = 2; // Allow increase quality ratio if encode more than 2 times in one second
 const DELAY_THRESHOLD_150MS: u32 = 150; // 150ms is the threshold for good network condition
 const RESTORE_GUARD_SAMPLES: u8 = 5; // A restored level that congests this soon is lowered
+// rkz: congestion that has cut the bitrate to this share of the wanted one asks for a smaller picture
+const HALF_SCALE_RATIO: f32 = 0.5;
 
 #[derive(Default, Debug, Clone)]
 struct UserDelay {
@@ -266,6 +268,7 @@ struct UserData {
     delay: UserDelay,
     record: bool,
     joined_at: Option<Instant>, // set by on_connection_open; the start-up guard's clock
+    half_scale_ok: bool,        // rkz: this viewer can show a picture sent at half size
 }
 
 impl UserData {
@@ -297,6 +300,7 @@ pub struct VideoQoS {
     adjust_ratio_instant: Instant,
     abr_config: bool,
     first_reply_adjusts_ratio: bool, // false on Linux, where it can create vaapi twice
+    half_scale: bool,                // rkz: see half_scale()
     #[cfg(test)]
     test_now: Option<Instant>,
 }
@@ -312,6 +316,7 @@ impl Default for VideoQoS {
             adjust_ratio_instant: Instant::now(),
             abr_config: true,
             first_reply_adjusts_ratio: !cfg!(target_os = "linux"),
+            half_scale: false,
             #[cfg(test)]
             test_now: None,
         }
@@ -458,6 +463,21 @@ impl VideoQoS {
         if let Some(user) = self.users.get_mut(&id) {
             user.record = v;
         }
+    }
+
+    // rkz: the viewer can show a picture sent at half size
+    pub fn user_half_scale(&mut self, id: i32, ok: bool) {
+        if let Some(user) = self.users.get_mut(&id) {
+            user.half_scale_ok = ok;
+        }
+    }
+
+    // rkz: the line could not carry the picture even at half of the wanted bitrate (a 4K screen
+    // over weak Wi-Fi turned into mush at 1 Mbps): a large screen is sent at half size, where the
+    // same bitrate gives a clear picture. It stays so until the last viewer leaves: the full size
+    // would bring the congestion back. Only when every viewer can stretch the picture.
+    pub fn half_scale(&self) -> bool {
+        self.half_scale && !self.users.is_empty() && self.users.values().all(|u| u.half_scale_ok)
     }
 
     pub fn user_network_delay(&mut self, id: i32, delay: u32) {
@@ -810,6 +830,9 @@ impl VideoQoS {
             }
         }
         self.ratio = v.clamp(min, max);
+        if reduction.is_some() && self.ratio <= target_ratio * HALF_SCALE_RATIO {
+            self.half_scale = true;
+        }
         self.reset_send_counters();
         self.adjust_ratio_instant = self.now();
     }
@@ -971,6 +994,7 @@ mod tests {
 
     mod adaptation;
     mod baseline;
+    mod half_scale;
     mod jitter;
     mod recovery;
     mod sim;

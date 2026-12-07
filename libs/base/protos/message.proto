@@ -33,6 +33,10 @@ message VideoFrame {
     EncodedVideoFrames av1s = 13;
   }
   int32 display = 14;
+  // rkz: the picture was reduced before encoding, the line could not carry the full one: the size
+  // of the screen to stretch it to. Only for a side that asked with OptionMessage.rkz_half_scale.
+  int32 rkz_width = 1001;
+  int32 rkz_height = 1002;
 }
 
 message DisplayInfo {
@@ -720,6 +724,8 @@ message OptionMessage {
   BoolOption rkz_mic = 1002;
   // rkz: the controlling side asks to be told where the person is working (RkzFocus)
   BoolOption rkz_focus = 1003;
+  // rkz: the controlling side can show a picture sent smaller than the screen (VideoFrame.rkz_width)
+  BoolOption rkz_half_scale = 1004;
 }
 
 message TestDelay {

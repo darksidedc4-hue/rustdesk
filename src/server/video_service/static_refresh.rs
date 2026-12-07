@@ -87,6 +87,8 @@ pub(super) struct StaticRefresh<'a> {
     source_ready: bool,
     #[cfg(all(windows, feature = "vram"))]
     has_texture: bool,
+    // rkz: the picture is sent reduced: the size the viewer stretches it to
+    pub(super) stretch: Option<(usize, usize)>,
 }
 
 impl<'a> StaticRefresh<'a> {
@@ -140,6 +142,7 @@ impl<'a> StaticRefresh<'a> {
             source_ready: false,
             #[cfg(all(windows, feature = "vram"))]
             has_texture: false,
+            stretch: None,
         }
     }
 
@@ -276,6 +279,10 @@ impl<'a> StaticRefresh<'a> {
             self.repeat_output_counter += 1;
             self.repeat_failures = 0;
             vf.display = self.display_idx as _;
+            if let Some((w, h)) = self.stretch {
+                vf.rkz_width = w as _;
+                vf.rkz_height = h as _;
+            }
             let mut msg = Message::new();
             msg.set_video_frame(vf);
             self.recorder

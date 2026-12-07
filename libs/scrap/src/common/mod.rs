@@ -100,6 +100,24 @@ impl ImageRgb {
     pub fn set_align(&mut self, align: usize) {
         self.align = align;
     }
+
+    // rkz: stretch the picture to the size of the screen it shows: the other side reduced it for
+    // a weak line. `tmp` is kept by the caller between frames, so nothing is allocated per frame.
+    pub fn stretch(&mut self, w: usize, h: usize, tmp: &mut Vec<u8>) -> ResultType<()> {
+        if matches!(self.fmt, ImageFormat::Raw) {
+            bail!("scale: unsupported format");
+        }
+        let align = self.align.max(1);
+        let src_stride = (self.w * 4 + align - 1) & !(align - 1);
+        let dst_stride = (w * 4 + align - 1) & !(align - 1);
+        convert::scale_argb(
+            &self.raw, src_stride, self.w, self.h, tmp, dst_stride, w, h,
+        )?;
+        std::mem::swap(&mut self.raw, tmp);
+        self.w = w;
+        self.h = h;
+        Ok(())
+    }
 }
 
 pub struct ImageTexture {
@@ -202,6 +220,44 @@ impl Frame<'_> {
                 Ok(EncodeInput::YUV(yuv))
             }
             Frame::Texture(texture) => Ok(EncodeInput::Texture(*texture)),
+        }
+    }
+
+    // rkz: as `to`, for an encoder made for a smaller picture than the captured one: the picture
+    // is reduced to `size` first (`scaled` is kept by the caller between frames)
+    #[cfg(dxgi)]
+    pub fn to_scaled<'a>(
+        &'a self,
+        yuvfmt: EncodeYuvFormat,
+        yuv: &'a mut Vec<u8>,
+        mid_data: &mut Vec<u8>,
+        scaled: &mut Vec<u8>,
+        size: (usize, usize),
+    ) -> ResultType<EncodeInput<'a>> {
+        match self {
+            Frame::PixelBuffer(pixelbuffer) => {
+                let pixfmt = pixelbuffer.pixfmt();
+                if pixfmt != Pixfmt::BGRA && pixfmt != Pixfmt::RGBA {
+                    bail!("scale: unsupported pixfmt {pixfmt:?}");
+                }
+                let Some(src_stride) = pixelbuffer.stride().first().copied() else {
+                    bail!("scale: no stride");
+                };
+                convert::scale_argb(
+                    pixelbuffer.data(),
+                    src_stride,
+                    pixelbuffer.width(),
+                    pixelbuffer.height(),
+                    scaled,
+                    size.0 * 4,
+                    size.0,
+                    size.1,
+                )?;
+                let small = PixelBuffer::new(scaled.as_slice(), pixfmt, size.0, size.1);
+                convert_to_yuv(&small, yuvfmt, yuv, mid_data)?;
+                Ok(EncodeInput::YUV(yuv))
+            }
+            Frame::Texture(_) => bail!("scale: texture frame"),
         }
     }
 }
