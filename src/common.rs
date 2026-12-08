@@ -1076,7 +1076,7 @@ pub fn rkz_agent_start() {
 }
 
 // rkz: our own release line. VERSION stays the upstream one, peers use it to decide what the other side supports.
-pub(crate) const RKZ_RELEASE: &str = "1.9.68";
+pub(crate) const RKZ_RELEASE: &str = "1.9.69";
 
 pub fn check_software_update() {
     // rkz: no "new version" card in the window, the service updates silently.

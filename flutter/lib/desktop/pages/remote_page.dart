@@ -937,8 +937,8 @@ class _RemotePageState extends State<RemotePage>
         return;
       }
       showToast(paths.length == 1
-          ? 'Передаю файл'
-          : 'Передаю файлы: ${paths.length}');
+          ? 'Вставляю файл туда, куда он брошен'
+          : 'Вставляю файлы (${paths.length}) туда, куда они брошены');
       final pos = detail.globalPosition;
       final input = _ffi.inputModel;
       input.handleMouse({'type': 'mousemove', 'buttons': 0}, pos);
@@ -948,15 +948,17 @@ class _RemotePageState extends State<RemotePage>
       input.handleMouse({'type': 'mouseup', 'buttons': 1}, pos);
       // the clipboard listener needs a moment to offer the files to the remote side
       await Future.delayed(const Duration(milliseconds: 800));
-      await bind.sessionInputKey(
-          sessionId: _ffi.sessionId,
-          name: 'VK_V',
-          down: false,
-          press: true,
-          alt: false,
-          ctrl: true,
-          shift: false,
-          command: false);
+      // Ctrl+V goes as two physical keys (left Ctrl 0x1D, V 0x2F), the way a keyboard sends them.
+      // Asked for by the letter "v", the remote side finds the key only in a Latin layout: with a
+      // Russian one active the letter was typed instead and nothing was pasted.
+      const step = Duration(milliseconds: 40);
+      input.inputRawKey('', 0xA2, 0x1D, true, false);
+      await Future.delayed(step);
+      input.inputRawKey('', 0x56, 0x2F, true, false);
+      await Future.delayed(step);
+      input.inputRawKey('', 0x56, 0x2F, false, false);
+      await Future.delayed(step);
+      input.inputRawKey('', 0xA2, 0x1D, false, false);
     } catch (e) {
       debugPrint('rkz drop failed: $e');
     } finally {
